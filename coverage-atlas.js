@@ -398,6 +398,9 @@ function load({ force = false } = {}) {
     coverageResource.load({ force }),
     outlineResource.load({ force }),
     coastlineResource.load({ force }),
+    // Startup centers when the outline arrives; subsequent refreshes reread
+    // the viewer's saved pose even when coverage data is still cache-fresh.
+    outlineExtent ? centerOnCamera() : Promise.resolve(),
   ]).then(([coverageResult, outlineResult]) => {
     const failed = [coverageResult, outlineResult].find(result => result.status === 'rejected');
     if (failed) error.textContent = failed.reason.message;

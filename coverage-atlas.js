@@ -39,6 +39,7 @@ let navigation = (() => {
 })();
 let drag = null;
 let cameraPoint = null;
+let initialCameraCenterPending = true;
 let navigationSaveTimer = null;
 
 function saveNavigation() {
@@ -155,6 +156,9 @@ function renderCameraPosition() {
 function render() {
   context.clearRect(0, 0, innerWidth, innerHeight);
   if (!inventory || !outline) return;
+  if (initialCameraCenterPending && cameraPoint) {
+    applyCameraCenter();
+  }
   view = createCoverageView(outlineExtent, innerWidth, innerHeight, navigation);
   const land = outlinePath(outline);
   context.fillStyle = '#111820';
@@ -208,6 +212,7 @@ function updateTooltip(event) {
 
 canvas.addEventListener('pointerdown', event => {
   if (event.button !== 0) return;
+  initialCameraCenterPending = false;
   event.preventDefault();
   canvas.setPointerCapture(event.pointerId);
   drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
@@ -245,6 +250,7 @@ canvas.addEventListener('pointerleave', () => {
 });
 canvas.addEventListener('wheel', event => {
   if (!outlineExtent) return;
+  initialCameraCenterPending = false;
   event.preventDefault();
   navigation = zoomCoverageNavigation({
     bounds: outlineExtent,
@@ -261,6 +267,7 @@ canvas.addEventListener('wheel', event => {
 }, { passive: false });
 
 function resetNavigation() {
+  initialCameraCenterPending = false;
   navigation = { zoom: 1, panX: 0, panY: 0 };
   tooltip.style.display = 'none';
   render();
@@ -290,6 +297,21 @@ async function savedCameraPosition() {
   return { ...projected, lat: saved.lat, lon: saved.lon };
 }
 
+function applyCameraCenter() {
+  initialCameraCenterPending = false;
+  navigation = centerCoverageNavigation({
+    bounds: outlineExtent,
+    width: innerWidth,
+    height: innerHeight,
+    navigation,
+    gridX: cameraPoint.x,
+    gridY: cameraPoint.y,
+  });
+  tooltip.style.display = 'none';
+  cameraStatus.textContent = `Centered at ${cameraPoint.lat.toFixed(5)}°, ${cameraPoint.lon.toFixed(5)}°`;
+  saveNavigation();
+}
+
 async function centerOnCamera() {
   if (!outlineExtent) {
     cameraStatus.textContent = 'Coverage map is still loading.';
@@ -299,18 +321,8 @@ async function centerOnCamera() {
   cameraStatus.textContent = 'Reading camera position…';
   try {
     cameraPoint = await savedCameraPosition();
-    navigation = centerCoverageNavigation({
-      bounds: outlineExtent,
-      width: innerWidth,
-      height: innerHeight,
-      navigation,
-      gridX: cameraPoint.x,
-      gridY: cameraPoint.y,
-    });
-    tooltip.style.display = 'none';
-    cameraStatus.textContent = `Centered at ${cameraPoint.lat.toFixed(5)}°, ${cameraPoint.lon.toFixed(5)}°`;
+    applyCameraCenter();
     render();
-    saveNavigation();
   } catch (cameraError) {
     cameraStatus.textContent = cameraError.message;
   } finally {

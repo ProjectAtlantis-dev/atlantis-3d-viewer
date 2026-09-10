@@ -135,20 +135,24 @@ function renderCameraPosition() {
   const x = view.x(cameraPoint.x);
   const y = view.y(cameraPoint.y);
   context.save();
+  context.translate(x, y);
   context.fillStyle = '#57c7ff';
   context.strokeStyle = '#04121a';
   context.lineWidth = 2;
+  context.lineJoin = 'round';
   context.beginPath();
-  context.arc(x, y, 5, 0, Math.PI * 2);
+  if (cameraPoint.yaw != null) {
+    // Viewer yaw is positive toward grid west; canvas rotation is clockwise.
+    context.rotate(-cameraPoint.yaw);
+    context.moveTo(0, -15);
+    context.lineTo(9, 10);
+    context.lineTo(0, 5);
+    context.lineTo(-9, 10);
+    context.closePath();
+  } else {
+    context.arc(0, 0, 5, 0, Math.PI * 2);
+  }
   context.fill();
-  context.stroke();
-  context.strokeStyle = '#bcecff';
-  context.lineWidth = 1;
-  context.beginPath();
-  context.moveTo(x - 10, y);
-  context.lineTo(x + 10, y);
-  context.moveTo(x, y - 10);
-  context.lineTo(x, y + 10);
   context.stroke();
   context.restore();
 }
@@ -294,7 +298,12 @@ async function savedCameraPosition() {
   const projected = Number.isFinite(saved.gridX) && Number.isFinite(saved.gridY)
     ? { x: saved.gridX, y: saved.gridY }
     : wgs84ToEpsg3413(saved.lat, saved.lon);
-  return { ...projected, lat: saved.lat, lon: saved.lon };
+  return {
+    ...projected,
+    lat: saved.lat,
+    lon: saved.lon,
+    yaw: Number.isFinite(saved.yaw) ? saved.yaw : null,
+  };
 }
 
 function applyCameraCenter() {
@@ -333,13 +342,16 @@ async function centerOnCamera() {
 centerCamera.addEventListener('click', () => { void centerOnCamera(); });
 
 async function restoreCameraMarker() {
+  const previous = cameraPoint;
   try {
     cameraPoint = await savedCameraPosition();
-    render();
   } catch {
     // A missing terrain-camera snapshot simply leaves the marker hidden.
     cameraPoint = null;
   }
+  if (previous?.x !== cameraPoint?.x
+    || previous?.y !== cameraPoint?.y
+    || previous?.yaw !== cameraPoint?.yaw) render();
 }
 
 let showingSavedCoverage = false;
@@ -414,7 +426,11 @@ function load({ force = false } = {}) {
 refresh.addEventListener('click', () => { void load({ force: true }); });
 window.addEventListener('resize', resize);
 window.addEventListener('beforeunload', saveNavigation);
+window.addEventListener('focus', () => { void restoreCameraMarker(); });
 resize();
 void restoreCameraMarker();
+setInterval(() => {
+  if (!document.hidden) void restoreCameraMarker();
+}, 1000);
 load();
 setInterval(load, 30_000);

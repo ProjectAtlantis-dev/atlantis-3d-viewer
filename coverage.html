@@ -19,7 +19,7 @@
       .cured { background: #14b86a; }
       .partial { background: #d89018; }
       .nothing { background: #111820; }
-      .camera { border-radius: 50%; background: #57c7ff; }
+      .camera { border: 0; background: #57c7ff; clip-path: polygon(50% 0, 100% 100%, 50% 80%, 0 100%); }
       .controls { display: flex; gap: 6px; }
       button { margin-top: 8px; border: 1px solid #35647b; border-radius: 4px; padding: 4px 8px; background: #102a38; color: #dff5ff; font: inherit; white-space: nowrap; cursor: pointer; }
       button:disabled { cursor: wait; opacity: 0.65; }
@@ -45,7 +45,7 @@
       <div><span class="key cured"></span>fully cured at <span data-cure-depth>…</span></div>
       <div><span class="key partial"></span>partial / provisional</div>
       <div><span class="key nothing"></span>nothing at <span data-cure-depth>…</span></div>
-      <div><span class="key camera"></span>camera position</div>
+      <div><span class="key camera"></span>viewer position / heading</div>
       <div>drag pan · wheel zoom · double-click reset</div>
     </section>
     <section class="panel" id="tooltip"></section>

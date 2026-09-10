@@ -1548,6 +1548,7 @@ const terrainTileSet = createTerrainTileSet({
   log: tileLog,
   vehicle: vehicleRuntime,
   events: {
+    onEvictions: details => enqueueClientLog('info', 'terrain.eviction.audit', details),
     onMutated: markSceneMutated,
     onResidencyOverlap: overlaps => {
       const details = {

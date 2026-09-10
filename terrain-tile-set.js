@@ -89,6 +89,7 @@ export function createTileLifecycle({
   log,
   onSceneMutated = () => {},
   onReleaseTile = () => {},
+  onEvictions = null,
   releaseStaleTexture = () => false,
   residentById = null,
   parkGeometry = () => false,
@@ -98,13 +99,46 @@ export function createTileLifecycle({
   // while the debug gate is closed so replacements do not become anonymous
   // scene children that can never be cleaned up when eviction resumes.
   const suppressedRetirements = new Set();
+  const pendingEvictions = [];
+  let evictionReportScheduled = false;
+  function meshEvidence(mesh) {
+    return {
+      tileId: mesh.userData?.tileId,
+      textured: hasTerrainCoverage(mesh),
+      temporaryTexture: Boolean(mesh.userData?.terrainPlaceholderTexture),
+      activeSurfaceIndexCount: mesh.userData?.terrainActiveSurfaceIndexCount ?? null,
+      drawRangeCount: Number.isFinite(mesh.geometry?.drawRange?.count)
+        ? mesh.geometry.drawRange.count : null,
+      clippedBy: [...(mesh.userData?.terrainClippedDescendantIds ?? [])],
+    };
+  }
+  function reportEviction(mesh, reason, decision) {
+    if (!onEvictions) return;
+    pendingEvictions.push({
+      ...meshEvidence(mesh),
+      bbox: mesh.userData?.bbox ? [...mesh.userData.bbox] : null,
+      reason,
+      ...decision,
+    });
+    if (evictionReportScheduled) return;
+    evictionReportScheduled = true;
+    queueMicrotask(() => {
+      evictionReportScheduled = false;
+      // Batch the durable evidence, avoiding hundreds of separate logger
+      // calls during LOD churn. Do not truncate away the affected tile.
+      while (pendingEvictions.length) {
+        const events = pendingEvictions.splice(0, 40);
+        onEvictions({ count: events.length, events });
+      }
+    });
+  }
   const residentMeshes = () => (
     residentById
       ? [...residentById.values()]
       : terrainRoot.children.filter(mesh => mesh.isMesh && mesh.userData?.tileId)
   );
 
-  function retire(mesh, reason = 'unspecified lifecycle retirement') {
+  function retire(mesh, reason = 'unspecified lifecycle retirement', decision = {}) {
     if (!mesh) return;
     const tileId = mesh.userData?.tileId || '?';
     if (!evictionEnabled()) {
@@ -117,6 +151,7 @@ export function createTileLifecycle({
     suppressedRetirements.delete(mesh);
     log(tileId, `evicted — ${reason}`);
     terrainRoot.remove(mesh);
+    reportEviction(mesh, reason, decision);
     if (residentById?.get(tileId) === mesh) residentById.delete(tileId);
     disposeScatter(mesh);
     releaseStaleTexture(mesh.userData?.terrainBaseTexture ?? mesh.material?.map);
@@ -178,7 +213,22 @@ export function createTileLifecycle({
         retainedFallbacks.push(tileId);
         continue;
       }
-      if (!retire(mesh, 'absent from current browser heatmap with replacement coverage')) {
+      const replacementRequired = desiredDescendants.length > 0 || desiredAncestors.length > 0;
+      const decision = onEvictions ? {
+        replacementRequired,
+        replacementCoverage: replacementRequired ? replacementCoverage : null,
+        desiredDescendants,
+        desiredAncestors,
+        replacements: residentMeshes().filter(other => (
+          other !== mesh && (
+            isTerrainTileAncestor(tileId, other.userData.tileId)
+            || isTerrainTileAncestor(other.userData.tileId, tileId)
+          )
+        )).map(meshEvidence),
+      } : {};
+      if (!retire(mesh, replacementRequired
+        ? 'absent from current browser heatmap with replacement coverage'
+        : 'outside current browser heatmap', decision)) {
         continue;
       }
       onReleaseTile(tileId);
@@ -193,7 +243,9 @@ export function createTileLifecycle({
     const existing = residentById?.get(tileId) ?? residentMeshes().find(
       resident => resident.userData.tileId === tileId,
     );
-    if (existing) retire(existing, 'atomically replaced by textured self');
+    if (existing) retire(existing, 'atomically replaced by textured self', {
+      replacements: onEvictions ? [meshEvidence(mesh)] : [],
+    });
     addTerrainMesh(terrainRoot, mesh);
     residentById?.set(tileId, mesh);
     onSceneMutated();
@@ -762,6 +814,7 @@ export function createTerrainTileSet({
     onMaterialApplied = () => {},
     onResidencyOverlap = () => {},
     onClippingDiagnostics = () => {},
+    onEvictions = null,
   } = events;
   const pendingClippingDiagnostics = [];
   const pendingClippingDiagnosticKeys = new Set();
@@ -989,6 +1042,7 @@ export function createTerrainTileSet({
     log,
     onSceneMutated: notifyTopologyMutated,
     onReleaseTile: releaseTileDemand,
+    onEvictions,
     releaseStaleTexture: textureStreamer.releaseStaleTexture,
     residentById,
     parkGeometry: mesh => geometryCache.park(mesh),

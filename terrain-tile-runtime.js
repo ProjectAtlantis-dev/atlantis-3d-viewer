@@ -57,15 +57,8 @@ export function createTileHistory({ emit, maxTiles = 1000, maxEvents = 40 }) {
     const events = history.get(tileId);
     events.push(`${timestamp}s ${message}`);
     if (events.length > maxEvents) events.shift();
-    // Evictions were promoted to info so they would survive the client
-    // logger's info threshold, but LOD oscillation evicts a few hundred tiles
-    // per response — enough that this became the largest log source in the
-    // app, and every entry pays a stringify/parse clone from inside retire().
-    //
-    // The durable signal is kept elsewhere: fetchTiles.diff carries `released`
-    // as the per-response eviction count, and `history` below retains the
-    // per-tile trail for the tile inspector at any level. Only the redundant
-    // per-tile transmission is dropped.
+    // Routine tile chatter stays debug-only. The lifecycle separately emits
+    // batched terrain.eviction.audit records at info with replacement evidence.
     emit({ tileId, msg: message, ts: `${timestamp}s` }, 'debug');
   };
   return { history, log };

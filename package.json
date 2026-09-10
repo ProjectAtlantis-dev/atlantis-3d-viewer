@@ -1,0 +1,22 @@
+{
+  "name": "clouds",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "vite": "^6.2.0"
+  },
+  "dependencies": {
+    "@takram/three-atmosphere": "^0.11.0",
+    "@takram/three-clouds": "^0.2.0",
+    "maplibre-gl": "^5.24.0",
+    "postprocessing": "^6.39.2",
+    "three": "^0.182.0"
+  }
+}

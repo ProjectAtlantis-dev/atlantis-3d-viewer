@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Classifier Training · Atlantis Terrain</title>
+  <link rel="stylesheet" href="/training.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="/">ATLANTIS / CLASSIFIER TRAINING</a>
+    <nav>
+      <a href="/classifier.html">Operations</a>
+    </nav>
+  </header>
+  <main>
+    <section class="toolbar">
+      <input id="tile" spellcheck="false" aria-label="D12 tile ID">
+      <button id="load">Load tile</button>
+      <span id="tile-meta"></span>
+      <div class="zoom-controls" role="group" aria-label="Annotation zoom">
+        <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+        <input id="zoom" type="range" min="100" max="400" step="25" value="100" aria-label="Zoom level">
+        <output id="zoom-level" for="zoom">100%</output>
+        <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+      </div>
+    </section>
+
+    <section class="workspace">
+      <div class="parent-column">
+        <div class="parent-heading">
+          <strong>Parent tile</strong>
+          <span id="parent-id"></span>
+        </div>
+        <div class="parent-frame">
+          <img id="parent-image" alt="Parent tile context">
+          <div id="child-quadrant" aria-hidden="true"></div>
+          <div id="parent-message">Loading parent…</div>
+        </div>
+        <p>The outlined quadrant is the D12 tile being labeled.</p>
+      </div>
+      <div class="canvas-column">
+        <div class="view-tabs" role="tablist" aria-label="Tile evidence">
+          <button class="view-tab active" data-view="annotation" role="tab" aria-selected="true">Assignment</button>
+          <button class="view-tab" data-view="texture" role="tab">Texture</button>
+          <button class="view-tab" data-view="elev" role="tab">Elevation</button>
+          <button class="view-tab" data-view="slope" role="tab">Slope</button>
+          <button class="view-tab" data-view="southness" role="tab">Southness</button>
+          <button class="view-tab" data-view="sun" role="tab">Sun</button>
+          <button class="view-tab" data-view="classifier" role="tab">Classifier</button>
+        </div>
+        <div class="canvas-frame">
+          <div id="view-surface">
+            <canvas id="annotation-canvas" width="512" height="512"></canvas>
+            <img id="evidence-image" alt="Selected tile evidence">
+            <div id="inspection-marker" aria-hidden="true"></div>
+          </div>
+          <div id="canvas-message">Loading segmentation…</div>
+        </div>
+        <p id="view-help">Faint colors are existing classifier suggestions. Click a region to inspect why it received its default, or drag to correct it; stronger colors are saved human labels.</p>
+      </div>
+      <aside>
+        <section class="provenance" aria-live="polite">
+          <div class="provenance-heading">
+            <h1>Default assignment</h1>
+            <span id="provenance-pixel">Select a point</span>
+          </div>
+          <div id="provenance-content" class="provenance-empty">Click anywhere in the tile to see the actual classifier source, confidence, and inputs at that location.</div>
+        </section>
+        <div class="aside-divider"></div>
+        <h1>Label terrain</h1>
+        <p class="lede">The existing classifier is an editable visual starting point, never an automatic training label.</p>
+        <div id="classes" class="classes"></div>
+        <div class="annotation-status">
+          <strong id="annotated-count">0 / 0 regions labeled</strong>
+          <span id="save-status"></span>
+        </div>
+        <div class="actions">
+          <button id="train-model" class="primary">Train model</button>
+          <button id="predict-tile">Predict this tile</button>
+        </div>
+        <a class="dataset-link" href="/api/classifier/training/dataset.json">Download pair manifest</a>
+        <div id="model-status" class="model-status"></div>
+      </aside>
+    </section>
+
+    <section class="method">
+      <h2>Data contract</h2>
+      <div class="method-grid">
+        <div><b>Unit</b><span>Aligned D12 image pair; trusted labels may cover part of a tile</span></div>
+        <div><b>Inference inputs</b><span>SPOT RGB, elevation, relief, slope, southness, eastness, sun exposure</span></div>
+        <div><b>Split</b><span>D8 geographic groups; regression tiles are never training samples</span></div>
+        <div><b>Model</b><span>U-Net: reference reconstruction pretraining, then trusted semantic fine-tuning</span></div>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="/training.js"></script>
+</body>
+</html>

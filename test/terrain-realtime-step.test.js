@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import {
   advanceRealtimeMovement,
-  forwardLockLookYawOffset,
+  flightLookYawOffset,
   stepFreeFlightVelocity,
   stepFreeFlightVerticalVelocity,
   stepForwardLockTurn,
@@ -406,23 +406,23 @@ test('S brakes forward velocity to zero before a later step can reverse', () => 
   assert.equal(reversing.speed, -120);
 });
 
-test('forward-lock arrows glance 90 degrees and release straight ahead', () => {
-  assert.equal(forwardLockLookYawOffset({
+test('flight arrows glance 90 degrees and release straight ahead', () => {
+  assert.equal(flightLookYawOffset({
     active: true,
     leftPressed: true,
     rightPressed: false,
   }), Math.PI / 2);
-  assert.equal(forwardLockLookYawOffset({
+  assert.equal(flightLookYawOffset({
     active: true,
     leftPressed: false,
     rightPressed: true,
   }), -Math.PI / 2);
-  assert.equal(forwardLockLookYawOffset({
+  assert.equal(flightLookYawOffset({
     active: true,
     leftPressed: false,
     rightPressed: false,
   }), 0);
-  assert.equal(forwardLockLookYawOffset({
+  assert.equal(flightLookYawOffset({
     active: false,
     leftPressed: true,
     rightPressed: false,

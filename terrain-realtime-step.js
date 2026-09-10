@@ -17,7 +17,7 @@ function bleedVelocity(velocity, brakeStep) {
   return 0;
 }
 
-export function forwardLockLookYawOffset({ active, leftPressed, rightPressed }) {
+export function flightLookYawOffset({ active, leftPressed, rightPressed }) {
   if (!active || leftPressed === rightPressed) return 0;
   return leftPressed ? Math.PI / 2 : -Math.PI / 2;
 }

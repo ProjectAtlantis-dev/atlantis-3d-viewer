@@ -3,6 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 
 import {
+  bindBathymetryTileMaterial,
   prepareBathymetryTerrainTiles,
 } from '../render-backends/webgl-water.js';
 import { createWaterRuntime, DEFAULT_WATER_PARAMS } from '../water/water-runtime.js';
@@ -11,6 +12,37 @@ import {
   northCliffReflectionKeepForDistance,
   northCliffReflectionPaddingForSlope,
 } from '../water/water-reflection-mask.js';
+
+test('shared bathymetry shader requests fresh uniforms for every tile and recapture', () => {
+  const capture = new THREE.ShaderMaterial({ uniforms: {
+    uMap: { value: null },
+    uUseMap: { value: 0 },
+    uUseVertexColor: { value: 0 },
+    uMaterialColor: { value: new THREE.Color() },
+  } });
+  const sources = [
+    new THREE.MeshBasicMaterial({ map: new THREE.Texture(), color: 0xffffff }),
+    new THREE.MeshBasicMaterial({ map: new THREE.Texture(), color: 0x123456 }),
+    new THREE.MeshBasicMaterial({ vertexColors: true, color: 0x445566 }),
+  ];
+  const shaderVersion = capture.version;
+  for (let pass = 0; pass < 2; pass++) {
+    for (const source of sources) {
+      // WebGLRenderer clears this after upload and otherwise skips uniforms
+      // when consecutive meshes use the same ShaderMaterial instance.
+      capture.uniformsNeedUpdate = false;
+      bindBathymetryTileMaterial(capture, source);
+      assert.equal(capture.uniformsNeedUpdate, true);
+      assert.equal(capture.uniforms.uMap.value, source.map);
+      assert.equal(capture.uniforms.uUseMap.value, source.map ? 1 : 0);
+      assert.equal(capture.uniforms.uUseVertexColor.value, source.vertexColors ? 1 : 0);
+      assert.ok(capture.uniforms.uMaterialColor.value.equals(source.color));
+      assert.equal(capture.version, shaderVersion, 'uniform changes do not recompile the shader');
+    }
+  }
+  sources.forEach(source => { source.map?.dispose(); source.dispose(); });
+  capture.dispose();
+});
 
 test('direct sun glint has an independent full-strength control', () => {
   assert.equal(DEFAULT_WATER_PARAMS.glintStrength, 1);

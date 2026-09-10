@@ -1,5 +1,6 @@
 // UX WIP scene: preserve baseline rendering, layer in map mode + movement + HUD.
 import * as THREE from 'three';
+import { applyFlightCameraOrientation } from './terrain-camera-orientation.js';
 import { WEBGPU_BACKEND_ENABLED } from './terrain-render-backend.js';
 import {
   AerialPerspectiveEffect,
@@ -93,7 +94,7 @@ import {
 import {
   advanceRealtimeMovement,
   FORWARD_LOCK_RELEASE_BRAKE_SCALE,
-  forwardLockLookYawOffset,
+  flightLookYawOffset,
   MAX_REALTIME_STEP_SECONDS,
   stepFreeFlightVelocity,
   stepFreeFlightVerticalVelocity,
@@ -2323,15 +2324,7 @@ const gpuProfileControl = createTerrainGpuProfileControl({
 gpuProfileControl.start();
 
 function applyCameraOrientation() {
-  const cp = Math.cos(controls.pitch);
-  const viewYaw = controls.yaw + controls.lookYawOffset;
-  const direction = new THREE.Vector3()
-    .addScaledVector(east, -Math.sin(viewYaw) * cp)
-    .addScaledVector(north, Math.cos(viewYaw) * cp)
-    .addScaledVector(up, Math.sin(controls.pitch))
-    .normalize();
-  camera.up.copy(up).applyAxisAngle(direction, controls.bank);
-  camera.lookAt(camera.position.clone().add(direction));
+  applyFlightCameraOrientation(camera, { east, north, up }, controls);
 }
 
 function updateMapCamera() {
@@ -2487,8 +2480,8 @@ function updateMovement(dt) {
     strafeSpeed: controls.strafeSpeed,
     forwardPressed,
     backPressed,
-    leftPressed,
-    rightPressed,
+    leftPressed: bankLeftPressed,
+    rightPressed: bankRightPressed,
     forwardLock: cameraRuntimeState.driftMode,
     forwardLockThrottle: controls.forwardLockThrottle,
     mapMode: controls.mapMode,
@@ -2528,8 +2521,8 @@ function updateMovement(dt) {
   controls.bank = turn.bank;
   controls.bankVelocity = turn.bankVelocity;
   controls.yaw += turn.yawDelta;
-  controls.lookYawOffset = forwardLockLookYawOffset({
-    active: cameraRuntimeState.driftMode && !controls.mapMode,
+  controls.lookYawOffset = flightLookYawOffset({
+    active: !controls.mapMode,
     leftPressed: lookLeftPressed,
     rightPressed: lookRightPressed,
   });
@@ -2545,7 +2538,7 @@ function updateMovement(dt) {
     }
   } else {
     applyCameraOrientation();
-    // Forward-lock glance input rotates only the camera. Travel continues on
+    // Glance input rotates only the camera. Travel continues on
     // the aircraft heading stored in controls.yaw.
     movementForward.set(0, 0, 0)
       .addScaledVector(east, -Math.sin(controls.yaw))
@@ -2725,7 +2718,7 @@ function updateHud() {
       ? 'W/S drive, A/D steer, mouse orbit camera, Esc exits vehicle control'
       : cameraRuntimeState.driftMode
         ? 'W/S speed, A/D bank and turn, ←/→ glance, Q/Z altitude'
-        : 'WASD or Arrows move, Q/Z altitude, drag look',
+        : 'WASD move, ↑/↓ forward/back, ←/→ glance, Q/Z altitude, drag look',
     'map: left-drag rotate, right-drag pan, wheel zoom',
     `${hudActionLink('mapModeLink', controls.mapMode && !controls.seamMode && !tileInspectorRuntime?.active ? '3D view' : 'map mode')} (M)`,
     hudActionLink('seamModeLink', controls.seamMode ? '3D view' : 'seam view'),

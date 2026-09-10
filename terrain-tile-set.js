@@ -24,6 +24,7 @@ import {
 import { createTerrainDetailRuntime } from './terrain-detail-runtime.js';
 import { createTileEvictionGate } from './terrain-tile-eviction.js';
 import { recomputeTerrainResidencyClipping } from './terrain-tile-clipping.js';
+import { createResidentTerrainSeamRepair } from './terrain-resident-seams.js';
 
 function desiredDescendantIds(parentTileId, desiredTileIds) {
   const parent = parseTerrainTileId(parentTileId);
@@ -850,6 +851,7 @@ export function createTerrainTileSet({
   let lastClippingFailures = [];
   let nextResidentMeshIdentity = 1;
   const residentMeshIdentities = new WeakMap();
+  const repairResidentSeams = createResidentTerrainSeamRepair();
   const releaseTileDemand = tileId => textureStreamer.releaseTileDemand?.(tileId);
 
   function notifyTopologyMutated() {
@@ -873,6 +875,9 @@ export function createTerrainTileSet({
       lastClippingFailures = result.failedPairs;
       lastClippingTopologySignature = topologySignature;
     }
+    // Include retained temporary tiles after clipping, also on height refreshes
+    // where residency itself has not changed.
+    repairResidentSeams(residentById.values());
     onMutated();
     // Ancestor/descendant residency is intentional fallback only when the
     // ancestor has been physically carved. Report pairs whose geometry could

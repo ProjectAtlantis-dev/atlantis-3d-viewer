@@ -782,6 +782,18 @@ const WATER_FRAGMENT = /* glsl */ `
   }
 `;
 
+export function bindBathymetryTileMaterial(captureMaterial, source) {
+  captureMaterial.uniforms.uMap.value = source.map;
+  captureMaterial.uniforms.uUseMap.value = source.map ? 1 : 0;
+  captureMaterial.uniforms.uUseVertexColor.value = source.vertexColors ? 1 : 0;
+  captureMaterial.uniforms.uMaterialColor.value.copy(source.color);
+  // The override material stays identical between tile draws. Three.js skips
+  // ShaderMaterial uniform uploads in that case unless explicitly dirtied.
+  // Without this, later tiles bake an earlier tile's imagery into the water
+  // reflection mask, and every periodic recapture repeats the same error.
+  captureMaterial.uniformsNeedUpdate = true;
+}
+
 export function createWebGLWater({
   renderer,
   gpuProfiler = null,
@@ -1000,11 +1012,7 @@ export function createWebGLWater({
         renderCallbacks.push([tile, previous]);
         tile.onBeforeRender = (...args) => {
           previous?.apply(tile, args);
-          const source = tile.material;
-          bathyMaterial.uniforms.uMap.value = source.map;
-          bathyMaterial.uniforms.uUseMap.value = source.map ? 1 : 0;
-          bathyMaterial.uniforms.uUseVertexColor.value = source.vertexColors ? 1 : 0;
-          bathyMaterial.uniforms.uMaterialColor.value.copy(source.color);
+          bindBathymetryTileMaterial(bathyMaterial, tile.material);
         };
       }
       scene.overrideMaterial = bathyMaterial;

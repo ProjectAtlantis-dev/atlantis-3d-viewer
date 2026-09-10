@@ -40,6 +40,12 @@ to http://localhost:5180. The `/api/assets` catalog is required at startup;
 terrain, textures, and other features also use this backend. Setup installs
 the frontend only; it does not install or start the backend.
 
+With the MCP Terrain backend, start the viewer HTTP server using Terrain's
+`Server.start()`. `Asset.start()` manages the asset DB independently and does
+not open the HTTP port. Even `/api/assets` goes through the terrain HTTP server.
+If Vite reports `terrain_server_unreachable`, check `Server.status()` and start
+the Terrain server, or set `FLASK_PROXY_TARGET` if it uses a different address.
+
 ```bash
 FLASK_PROXY_TARGET=http://127.0.0.1:5180 VITE_PORT=5174 ./runViteServer
 ```

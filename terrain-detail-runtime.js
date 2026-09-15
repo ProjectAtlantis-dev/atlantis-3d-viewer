@@ -23,17 +23,21 @@ export function createTerrainDetailRuntime({
   log = () => {},
   fieldStore = null,
   enabled = true,
+  cliffPreview = null,
+  loadGraft = loadCliffGraftTexture,
+  createTextures = createDetailTextures,
+  applyMaterial = null,
 } = {}) {
   let textures = null;
   const graftAssets = new Map();
   const graftInflight = new Map();
   const store = fieldStore ?? sharedSurfaceFieldStore({ log });
-  const applyBackend = backendKind === 'webgpu'
+  const applyBackend = applyMaterial ?? (backendKind === 'webgpu'
     ? applyTerrainDetailWebGPU
-    : applyTerrainDetailWebGL;
+    : applyTerrainDetailWebGL);
 
   function detailTextures() {
-    if (!textures) textures = createDetailTextures();
+    if (!textures) textures = createTextures();
     return textures;
   }
 
@@ -44,7 +48,7 @@ export function createTerrainDetailRuntime({
     if (cached) return Promise.resolve({ spec, ...cached });
     const pending = graftInflight.get(assetKey);
     if (pending) return pending.then(asset => ({ spec, ...asset }));
-    const request = loadCliffGraftTexture({ spec })
+    const request = loadGraft({ spec })
       .then(asset => {
         graftAssets.set(assetKey, asset);
         log(
@@ -64,13 +68,17 @@ export function createTerrainDetailRuntime({
   } = {}) {
     if (!enabled || !mesh?.userData?.tileId) return;
     const tileId = mesh.userData.tileId;
-    if (tileDepthFromTileId(tileId) < DETAIL_MIN_DEPTH) return;
+    const preview = cliffPreview?.contains(tileId) ? cliffPreview : null;
+    const previewRevision = cliffPreview?.revision;
+    if (!preview && tileDepthFromTileId(tileId) < DETAIL_MIN_DEPTH) return;
     if (!mesh.material?.map) return;
     const displayMap = mesh.material.map;
     const resolvedTintMap = tintMap ?? displayMap;
-    const graftSpecs = cliffGraftsForTile(tileId);
-    Promise.all([
-      store.get(tileId),
+    const graftSpecs = preview
+      ? (preview.enabled ? [preview.spec] : [])
+      : cliffGraftsForTile(tileId);
+    return Promise.all([
+      preview ? { texture: preview.mask } : store.get(tileId),
       Promise.all(graftSpecs.map(spec => (
         graftAsset(spec).catch(error => {
           log(
@@ -86,6 +94,7 @@ export function createTerrainDetailRuntime({
       if (
         mesh.userData.tileId !== tileId
         || mesh.material?.map !== displayMap
+        || cliffPreview?.revision !== previewRevision
       ) return;
       const applied = applyBackend(mesh, {
         maskTexture: entry.texture,
@@ -93,7 +102,7 @@ export function createTerrainDetailRuntime({
         uv: detailUvTransform(tileId),
         grafts,
         tintMap: resolvedTintMap,
-        detailEnabled: !graftOnly,
+        detailEnabled: !graftOnly && !preview,
       });
       // Backends report 'patched' / 'refreshed' / 'unchanged' (older ones just
       // true). A redundant re-apply writes the same uniform values it already

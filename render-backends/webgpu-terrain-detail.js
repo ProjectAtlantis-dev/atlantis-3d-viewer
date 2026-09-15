@@ -60,7 +60,7 @@ function graftUnrotate(sampled) {
 
 function graftTextureKey(grafts = []) {
   return grafts
-    .map(graft => `${graft.texture.uuid}:${graft.normalTexture?.uuid ?? '-'}`)
+    .map(graft => `${graft.texture.uuid}:${graft.normalTexture?.uuid ?? '-'}:${JSON.stringify(graft.spec)}`)
     .join('|');
 }
 

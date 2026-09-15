@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createBathymetryRefresh } from './water-bathymetry-refresh.js';
 import { buildRadialGridGeometry } from './water-grid.js';
 import { createWaterPalette, computeWaterPalette } from './water-sky.js';
 import { NORTH_CLIFF_REFLECTION_MAX_PADDING_M } from './water-reflection-mask.js';
@@ -81,6 +82,8 @@ export function createWaterRuntime({
   log = null,
   params = { ...DEFAULT_WATER_PARAMS },
   evictionGate = null,
+  requestRender = () => {},
+  scheduleCapture,
 }) {
   const water = backend.createWater?.({ geometry: buildRadialGridGeometry(), log }) ?? null;
   if (!water?.mesh) {
@@ -109,6 +112,32 @@ export function createWaterRuntime({
   let lastCaptureMs = -Infinity;
   let lastCaptureTextureVersion = null;
 
+  const refresh = createBathymetryRefresh({
+    terrainRoot,
+    schedule: scheduleCapture,
+    capture: options => water.captureBathymetry({ scene, terrainRoot, ...options }),
+    onComplete: (request, stats) => {
+      lastCaptureCenter.copy(request.centerXY);
+      lastCaptureMs = performance.now();
+      lastCaptureTextureVersion = request.textureVersion;
+      // Publish the shadow for the completed field before requesting a draw.
+      water.updateSunShadow?.();
+      requestRender();
+      log?.('water.bathymetry.capture', {
+        reason: request.reason,
+        textureVersion: request.textureVersion,
+        centerX: Math.round(request.centerXY.x),
+        centerY: Math.round(request.centerXY.y),
+        ...stats,
+      });
+    },
+    onError: error => {
+      retryCaptureAfterMs = performance.now() + BATHY_TEXTURE_SETTLE_MS;
+      log?.('water.bathymetry.error', { message: error?.message ?? String(error) });
+    },
+  });
+  let retryCaptureAfterMs = -Infinity;
+
   function applyWind() {
     water.setWind({
       speed: params.windSpeed,
@@ -136,13 +165,16 @@ export function createWaterRuntime({
     // optical surface can report build ordering relative to the viewer.
     rel.copy(camera.position).sub(anchorPosition);
     opticalSurface.sync({
-      visible: opticalVisible,
+      visible: opticalVisible && rel.dot(up) >= (params.waterline ?? 0),
       waterline: params.waterline ?? 0,
       cameraX: rel.dot(east),
       cameraY: rel.dot(north),
     });
     timings.opticalSync = performance.now() - syncStartedAt;
-    if (!visible) return timings;
+    if (!visible) {
+      refresh.cancel();
+      return timings;
+    }
 
     rel.copy(camera.position).sub(anchorPosition);
     cameraLocal.set(rel.dot(east), rel.dot(north), rel.dot(up));
@@ -175,43 +207,23 @@ export function createWaterRuntime({
     timings.sim = performance.now() - simStartedAt;
     const captureStartedAt = performance.now();
 
-    // Re-capture when movement re-centres the window, when tile textures have
-    // changed since the last capture (debounced — streaming arrives in
-    // bursts), plus a lazy periodic refresh as a backstop. The texture
-    // trigger matters: the capture bakes tile-texture brightness into the
-    // reflection gate, and with an on-demand render loop the lazy refresh
-    // alone deferred that update to whatever next dirtied the scene — a sun
-    // tick, minutes later — which read as lighting suddenly breaking.
-    if (water.captureBathymetry) {
+    // Capture tasks build a separate target between frames. Changes arriving
+    // during a job remain dirty and trigger a subsequent refresh.
+    if (water.captureBathymetry && !refresh.pending && performance.now() >= retryCaptureAfterMs) {
       const nowMs = performance.now();
       const textureVersion = getTextureVersion?.() ?? 0;
-      const moved = lastCaptureCenter.distanceTo(meshOffset)
-        > water.bathyExtent * 0.12;
+      const moved = lastCaptureCenter.distanceTo(meshOffset) > water.bathyExtent * 0.12;
       const texturesSettled = textureVersion !== lastCaptureTextureVersion
         && nowMs - lastCaptureMs >= BATHY_TEXTURE_SETTLE_MS;
       if (moved || texturesSettled || nowMs - lastCaptureMs >= BATHY_REFRESH_MS) {
-        const reason = lastCaptureTextureVersion == null ? 'initial'
-          : moved ? 'moved'
-          : texturesSettled ? 'textures-settled'
-          : 'periodic';
-        const sincePreviousMs = Number.isFinite(lastCaptureMs)
-          ? Math.round(nowMs - lastCaptureMs) : null;
-        const stats = water.captureBathymetry({ scene, terrainRoot, centerXY: meshOffset });
-        lastCaptureCenter.copy(meshOffset);
-        lastCaptureMs = nowMs;
-        lastCaptureTextureVersion = textureVersion;
-        log?.('water.bathymetry.capture', {
-          reason,
-          sincePreviousMs,
+        refresh.request({
+          centerXY: meshOffset,
           textureVersion,
-          centerX: Math.round(meshOffset.x),
-          centerY: Math.round(meshOffset.y),
-          ...stats,
+          reason: lastCaptureTextureVersion == null ? 'initial'
+            : moved ? 'moved' : texturesSettled ? 'textures-settled' : 'periodic',
         });
       }
     }
-    // Update after capture so a recentered height field and its shadow mask
-    // become visible together, with at most one shadow pass per frame.
     water.updateSunShadow?.();
     timings.capture = performance.now() - captureStartedAt;
     return timings;
@@ -226,6 +238,7 @@ export function createWaterRuntime({
     update,
     setDebugMode(mode) { water.setDebugMode?.(mode); },
     dispose() {
+      refresh.cancel();
       opticalSurface.dispose();
       terrainRoot.remove(water.mesh);
       water.dispose();

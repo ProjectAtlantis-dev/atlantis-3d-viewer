@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { hasCompleteTerrainTileCoverage } from './tile-coverage.js';
+import { inspectTerrainDrawableCoverage } from './terrain-drawable-coverage.js';
 import {
   isTerrainTileAncestor,
   parseTerrainTileId,
@@ -90,6 +91,7 @@ export function createTileLifecycle({
   onSceneMutated = () => {},
   onReleaseTile = () => {},
   onEvictions = null,
+  onCoverageError = null,
   releaseStaleTexture = () => false,
   residentById = null,
   parkGeometry = () => false,
@@ -234,6 +236,19 @@ export function createTileLifecycle({
       onReleaseTile(tileId);
       residentTextures.delete(tileId);
       retired.push(tileId);
+      // retire() synchronously recomputes clipping via onSceneMutated. A
+      // replacement ancestor may legitimately have had drawCount=0 BEFORE
+      // that callback, while the departing children still carved it out.
+      if (replacementRequired && onCoverageError) {
+        for (const targetId of desiredAncestors.length ? desiredAncestors : [tileId]) {
+          const result = inspectTerrainDrawableCoverage(targetId, residentMeshes());
+          if (!result.covered) onCoverageError({
+            retiredTileId: tileId,
+            reason: 'replacement-not-drawable-after-clipping',
+            ...result,
+          });
+        }
+      }
     }
     return { retired, retainedFallbacks };
   }
@@ -807,6 +822,7 @@ export function createTerrainTileSet({
   events = {},
   evictionGate = null,
   testOverrides = {},
+  cliffPreview = null,
 }) {
   const effectiveEvictionGate = evictionGate ?? createTileEvictionGate();
   const {
@@ -815,6 +831,7 @@ export function createTerrainTileSet({
     onResidencyOverlap = () => {},
     onClippingDiagnostics = () => {},
     onEvictions = null,
+    onCoverageError = null,
   } = events;
   const pendingClippingDiagnostics = [];
   const pendingClippingDiagnosticKeys = new Set();
@@ -1029,6 +1046,7 @@ export function createTerrainTileSet({
     renderBackend.prepareUntexturedTerrain(mesh);
   }
   const terrainDetail = testOverrides.terrainDetail ?? createTerrainDetailRuntime({
+    cliffPreview,
     backendKind: renderBackend.kind,
     requestRender: () => {
       onMutated();
@@ -1043,6 +1061,7 @@ export function createTerrainTileSet({
     onSceneMutated: notifyTopologyMutated,
     onReleaseTile: releaseTileDemand,
     onEvictions,
+    onCoverageError,
     releaseStaleTexture: textureStreamer.releaseStaleTexture,
     residentById,
     parkGeometry: mesh => geometryCache.park(mesh),

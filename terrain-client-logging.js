@@ -67,7 +67,6 @@ export function createTerrainClientLogger({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body,
-      keepalive: true,
     })
       .then(response => {
         if (!response.ok) {
@@ -89,6 +88,9 @@ export function createTerrainClientLogger({
           consoleRef.error('[CLIENT LOG] post failed; retrying with backoff', {
             endpoint,
             error: error?.message ?? String(error),
+            status: error?.status ?? null,
+            batchEntries: batch.length,
+            bodyBytes: new Blob([body]).size,
             consecutiveFailures,
             retryInMs: nextFlushDelayMs,
           });

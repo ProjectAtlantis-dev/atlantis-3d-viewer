@@ -37,6 +37,7 @@ export function createTextureStreamer({
   scheduleRetryWake = (callback, delay) => setTimeout(callback, delay),
   cancelRetryWake = timer => clearTimeout(timer),
   evictionGate = null,
+  observeTexture = () => {},
 }) {
   const texCache = new Map();
   const texSource = new Map();
@@ -227,6 +228,7 @@ export function createTextureStreamer({
           // Keep provenance with the displayed image, including temporary
           // crops which deliberately never enter the exact-texture cache.
           texture.userData.terrainImagery = { tileId, source, ancestorId };
+          observeTexture(texture);
           texture.flipY = false;
           texture.colorSpace = THREE.SRGBColorSpace;
           configureTerrainTexture(texture);

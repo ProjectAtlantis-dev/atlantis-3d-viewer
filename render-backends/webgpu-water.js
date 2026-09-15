@@ -1,3 +1,4 @@
+import { createBathymetryCaptureScene } from './terrain-bathymetry-scene.js';
 import {
   AddEquation,
   Color,
@@ -84,8 +85,9 @@ const BATHY_CAM_H = 10000;
 // in place of the WebGL onBeforeRender uniform swap. Mapless tiles bind
 // dummyMap so the per-object texture binding always resolves; bathyUseMap = 0
 // marks their brightness as meaningless.
-export function prepareBathymetryTerrainTiles(terrainRoot, { dummyMap, fallbackColor } = {}) {
+export function prepareBathymetryTerrainTiles(terrainRoot, { dummyMap, fallbackColor, tiles = null } = {}) {
   return prepareTerrainTilesForBathymetry(terrainRoot, {
+    tiles,
     onPrepare(tile) {
       const source = tile.material;
       tile.userData.bathyMap = source?.map ?? dummyMap;
@@ -286,13 +288,14 @@ export function createWebGPUWater({
   // ortho camera into a half-float target. The surface shader turns it into
   // water-column depth (surface is z = 0), driving the Beer-Lambert veil.
   // Alpha 0 where nothing drew = no coverage.
-  const bathyTarget = new RenderTarget(bathySize, bathySize, {
+  let bathyTarget = new RenderTarget(bathySize, bathySize, {
     type: HalfFloatType,
     magFilter: LinearFilter,
     minFilter: LinearFilter,
     depthBuffer: true,
     stencilBuffer: false,
   });
+  let pendingBathyTarget = bathyTarget.clone();
   const texBathy = texture(bathyTarget.texture);
   const sunShadow = createWebGPUWaterSunShadow(renderer, {
     texBathy, uBathyExtent, uSunDir, uWaterline,
@@ -956,6 +959,7 @@ export function createWebGPUWater({
 
   // --- bathymetry capture ----------------------------------------------------
 
+  const captureScene = createBathymetryCaptureScene();
   const bathyCamera = new OrthographicCamera(
     -bathyExtent / 2, bathyExtent / 2,
     bathyExtent / 2, -bathyExtent / 2,
@@ -1149,7 +1153,9 @@ export function createWebGPUWater({
       );
     },
 
-    captureBathymetry({ scene, terrainRoot, centerXY }) {
+    captureBathymetry({ scene, terrainRoot, centerXY, tiles = null, clear = true, commit = true }) {
+      ({ scene, terrainRoot } = captureScene.prepare(terrainRoot, tiles));
+      tiles = null; // The isolated scene already contains only this batch.
       if (bathyCamera.parent !== terrainRoot) terrainRoot.add(bathyCamera);
       bathyCamera.position.set(centerXY.x, centerXY.y, BATHY_CAM_H);
 
@@ -1159,11 +1165,12 @@ export function createWebGPUWater({
       const prevVisible = mesh.visible;
       const prevSortObjects = renderer.sortObjects;
       const restoreTerrainTiles = prepareBathymetryTerrainTiles(
-        terrainRoot, { dummyMap, fallbackColor },
+        terrainRoot, { dummyMap, fallbackColor, tiles },
       );
       const stats = { tiles: 0, textured: 0, untexturedIds: [] };
       for (const tile of terrainRoot.children) {
         if (!tile.isMesh || !/^\d+-\d+-\d+$/.test(tile.userData?.tileId ?? '')) continue;
+        if (tiles != null && !tiles.has(tile)) continue;
         stats.tiles += 1;
         if (tile.material?.map) stats.textured += 1;
         else if (stats.untexturedIds.length < 16) stats.untexturedIds.push(tile.userData.tileId);
@@ -1176,7 +1183,9 @@ export function createWebGPUWater({
       renderer.sortObjects = true;
       try {
         renderer.setClearColor(0x000000, 0);
-        renderer.setRenderTarget(bathyTarget);
+        renderer.setRenderTarget(pendingBathyTarget);
+        renderer.autoClear = false;
+        if (clear) renderer.clear();
         renderer.render(scene, bathyCamera);
       } finally {
         RendererUtils.restoreRendererState(renderer, bathyRendererState);
@@ -1187,10 +1196,14 @@ export function createWebGPUWater({
         renderer.sortObjects = prevSortObjects;
         restoreTerrainTiles();
       }
-      uBathyCenter.value.set(centerXY.x, centerXY.y);
-      uBathyExtent.value = bathyExtent;
-      sunShadow.invalidate();
-      logCapturePixels();
+      if (commit) {
+        [bathyTarget, pendingBathyTarget] = [pendingBathyTarget, bathyTarget];
+        texBathy.value = bathyTarget.texture;
+        uBathyCenter.value.set(centerXY.x, centerXY.y);
+        uBathyExtent.value = bathyExtent;
+        sunShadow.invalidate();
+        logCapturePixels();
+      }
       return stats;
     },
 
@@ -1205,6 +1218,7 @@ export function createWebGPUWater({
     dispose() {
       bathyCamera.parent?.remove(bathyCamera);
       bathyTarget.dispose();
+      pendingBathyTarget.dispose();
       sunShadow.dispose();
       bathyMaterial.dispose();
       dummyMap.dispose();

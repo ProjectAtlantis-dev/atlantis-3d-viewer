@@ -42,12 +42,14 @@ import { stepVehicleDrive } from './terrain-vehicle.js';
 import { createTerrainVehicleRuntime } from './terrain-vehicle-runtime.js';
 import { createTileHistory, terrainFogDistance, tileDepthFromId } from './terrain-tile-runtime.js';
 import { createTextureStreamer, rendererTextureAnisotropy } from './terrain-texture-streamer.js';
+import { createTerrainTextureDiagnostics } from './terrain-texture-diagnostics.js';
 import { evaluateTerrainRefetch, summarizeTerrainCamera, terrainCameraCoordinates, terrainCameraGridPosition, terrainCameraStereoPosition, terrainDemandLag, terrainInspectorCameraScenePosition } from './terrain-tile-fetch.js';
 import { summarizeDemandBacklog } from './terrain-demand-backlog.js';
 import { collectTerrainDebugMeshes, createTerrainHoverOutlineController, createTerrainMapGridController, formatTerrainSeamDiagnostic, summarizeTerrainMesh, terrainMeshWaterDiagnostics } from './terrain-debug-runtime.js';
 import { createTerrainFetchRuntime } from './terrain-fetch-runtime.js';
 import { classifyDemSource } from './terrain-tile-quality.js';
 import { createTerrainTileSet } from './terrain-tile-set.js';
+import { createCliffPreview } from './terrain-cliff-preview.js';
 import { createTileEvictionGate } from './terrain-tile-eviction.js';
 import { createClassifierOverlay } from './terrain-classifier-overlay.js';
 import { createTerrainGridlinesRuntime } from './terrain-gridlines-runtime.js';
@@ -170,11 +172,14 @@ const webgpuCloudShadowSettings = {
 // Capture one-shot boot commands before cleaning the visible URL. In
 // particular, ?tile= must survive until the camera runtime exists below.
 const bootQuery = new URLSearchParams(window.location.search);
-const bootFlyToTileId = bootQuery.get('tile');
-// The main view is controlled entirely through its UI after boot. Discard
-// one-shot query parameters instead of exposing stale URL state.
+const cliffPreview = createCliffPreview(bootQuery.get('cliff'));
+if (cliffPreview) setDetailTuning({ fadeEnd: 1500 });
+const bootFlyToTileId = bootQuery.get('tile') ?? cliffPreview?.rootTileId;
+let refreshCliffPreview = () => {};
+// Keep the material assignment across reloads; camera commands are one-shot.
 if (window.location.search) {
-  history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
+  const previewQuery = cliffPreview ? `?cliff=${cliffPreview.rootTileId}` : '';
+  history.replaceState(null, '', `${window.location.pathname}${previewQuery}${window.location.hash}`);
 }
 // Flask is the viewer's only backend. It owns terrain/asset reconciliation
 // and reads the shared catalog without exposing the asset service to clients.
@@ -568,7 +573,11 @@ tuningBody.style.cssText = [
 ].join(';');
 tuningPanel.appendChild(tuningBody);
 
-let tuningPanelOpen = false;
+let tuningPanelOpen = Boolean(cliffPreview);
+if (tuningPanelOpen) {
+  tuningBody.style.display = 'block';
+  document.getElementById('tuning-toggle').innerHTML = '&#9650;';
+}
 tuningHeader.onclick = () => {
   tuningPanelOpen = !tuningPanelOpen;
   tuningBody.style.display = tuningPanelOpen ? 'block' : 'none';
@@ -652,12 +661,35 @@ function buildTuningControls(ap, ce) {
   });
 
   tuningSectionLabel('Ground Detail');
+  if (cliffPreview) {
+    tuningSectionLabel(`Cliff preview · ${cliffPreview.rootTileId}`);
+    const updateCliff = values => {
+      cliffPreview.update(values);
+      refreshCliffPreview();
+    };
+    tuningToggle('cliff texture', {
+      value: cliffPreview.enabled,
+      onChange: enabled => updateCliff({ enabled }),
+    });
+    tuningSlider('cliff repeat m', {
+      min: 2, max: 80, step: 0.2, value: cliffPreview.spec.periodM,
+      onChange: periodM => updateCliff({ periodM }),
+    });
+    tuningToggle('cliff all directions', {
+      value: cliffPreview.spec.aspect === 'all',
+      onChange: all => updateCliff({ aspect: all ? 'all' : 'south' }),
+    });
+    tuningSlider('cliff relief', {
+      min: 0, max: 6, step: 0.1, value: cliffPreview.spec.reliefContrast,
+      onChange: reliefContrast => updateCliff({ reliefContrast }),
+    });
+  }
   tuningSlider('detail str', {
     min: 0, max: 1, step: 0.05, value: DETAIL_STRENGTH,
     onChange: v => setDetailTuning({ strength: v }),
   });
   tuningSlider('detail fade m', {
-    min: 60, max: 3000, step: 20, value: DETAIL_FADE_END_M,
+    min: 60, max: 3000, step: 20, value: cliffPreview ? 1500 : DETAIL_FADE_END_M,
     decimals: 0,
     onChange: v => setDetailTuning({ fadeEnd: v }),
   });
@@ -984,6 +1016,7 @@ let terrainTextureVersion = 0;
 const appliedTileTextures = new WeakMap();
 const waterRuntime = createWaterRuntime({
   backend: renderBackend, scene, terrainRoot,
+  requestRender,
   anchorPosition, east, north, up,
   getSunDirection: () => sceneSunDirection,
   getTextureVersion: () => terrainTextureVersion,
@@ -1521,7 +1554,15 @@ const TEX_RETRY_202_BASE_MS = 2000;   // initial 202 retry delay
 const TEX_RETRY_202_MAX_MS = 30000;   // cap backoff at 30s
 const TEX_RETRY_ERROR_MS = 3000;
 const TEX_REPOLL_BATCH = 8;           // max 202 re-polls fired per frame
+const textureDiagnostics = createTerrainTextureDiagnostics({
+  terrainRoot,
+  report: (level, phase, details) => {
+    enqueueClientLog(level, phase, details);
+    if (level === 'warn') console.warn(`[${phase}]`, details);
+  },
+});
 const textureStreamer = createTextureStreamer({
+  observeTexture: textureDiagnostics.observe,
   log: tileLog,
   maxInflight: TEX_MAX, repollBatch: TEX_REPOLL_BATCH,
   retryBaseMs: TEX_RETRY_202_BASE_MS, retryMaxMs: TEX_RETRY_202_MAX_MS,
@@ -1534,6 +1575,7 @@ const {
 } = textureStreamer;
 let buildingsRuntime = null;
 const terrainTileSet = createTerrainTileSet({
+  cliffPreview,
   terrainRoot,
   textureStreamer,
   terrain: {
@@ -1549,6 +1591,10 @@ const terrainTileSet = createTerrainTileSet({
   vehicle: vehicleRuntime,
   events: {
     onEvictions: details => enqueueClientLog('info', 'terrain.eviction.audit', details),
+    onCoverageError: details => {
+      console.error('[terrain.eviction.coverage-failed]', details);
+      enqueueClientLog('error', 'terrain.eviction.coverage-failed', details);
+    },
     onMutated: markSceneMutated,
     onResidencyOverlap: overlaps => {
       const details = {
@@ -1583,6 +1629,7 @@ const terrainTileSet = createTerrainTileSet({
   },
   evictionGate: tileEvictionGate,
 });
+refreshCliffPreview = () => terrainTileSet.refreshTextureOverlay();
 // Classifier decision colors painted straight onto the terrain. The HUD link
 // toggles the full-resolution class map without leaving the 3D view.
 const classifierOverlay = createClassifierOverlay({
@@ -2025,6 +2072,7 @@ function rebuildTerrainDemandForViewDirection() {
 }
 
 // --- Fly to tile (T key, ?tile= URL param) ---
+const aglRaycaster = new THREE.Raycaster();
 
 function activeTerrainMeshes() {
   return terrainRoot.children.filter(
@@ -3559,6 +3607,7 @@ function renderFrame() {
   webgpuAtmosphere?.updateCloudShadows(clock.elapsedTime);
   const markVehicle = performance.now();
   try {
+    textureDiagnostics.audit();
     renderBackend.renderScene(scene, camera, diagnosticOverlayScene);
   } finally {
     restoreCloudTemporalHistory?.();

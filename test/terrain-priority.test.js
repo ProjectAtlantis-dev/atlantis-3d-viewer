@@ -242,6 +242,7 @@ test('shared client logger batches transport and records boot diagnostics', asyn
   logger.enqueueClientLog('warn', 'two', { value: 2 });
   await Promise.resolve();
   assert.equal(requests.length, 1);
+  assert.notEqual(requests[0].options.keepalive, true, 'ordinary log batches must not use the keepalive byte quota');
   const payload = JSON.parse(requests[0].options.body);
   assert.equal(payload.sceneMode, 'test-scene');
   assert.deepEqual(payload.entries.map(entry => entry.phase), ['one', 'two']);

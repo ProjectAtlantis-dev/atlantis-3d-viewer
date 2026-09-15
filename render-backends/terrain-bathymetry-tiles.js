@@ -4,6 +4,7 @@ import { TERRAIN_BATHYMETRY_LAYER } from './terrain-render-contract.js';
 export function prepareTerrainTilesForBathymetry(
   terrainRoot,
   {
+    tiles = null,
     onPrepare = () => {},
     onRestore = () => {},
   } = {},
@@ -18,7 +19,7 @@ export function prepareTerrainTilesForBathymetry(
       renderOrder: tile.renderOrder,
     };
     restore.push(state);
-    if (tile.userData?.terrainBathymetryReady === false) {
+    if ((tiles != null && !tiles.has(tile)) || tile.userData?.terrainBathymetryReady === false) {
       // A DEM may arrive minutes before its coastline/connectivity mask. Its
       // provisional sign-based surface can be a near-zero ocean plate. Keep
       // it out of the depth target so uncovered pixels retain alpha zero and

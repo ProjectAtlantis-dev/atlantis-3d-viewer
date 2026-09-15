@@ -119,6 +119,7 @@ test('bathymetry recaptures on movement, settled texture changes, and the lazy b
   let nowMs = 0;
   performance.now = () => nowMs;
   try {
+    const tasks = [];
     const captures = [];
     const phases = [];
     let textureVersion = 0;
@@ -132,6 +133,7 @@ test('bathymetry recaptures on movement, settled texture changes, and the lazy b
       dispose() {},
     };
     const runtime = createWaterRuntime({
+      scheduleCapture: callback => { tasks.push(callback); return () => {}; },
       backend: { createWater: () => water },
       scene: new THREE.Scene(),
       terrainRoot: new THREE.Group(),
@@ -146,8 +148,10 @@ test('bathymetry recaptures on movement, settled texture changes, and the lazy b
     const step = dt => { nowMs += dt; runtime.update({ dt, camera, visible: true }); };
 
     step(16);
+    assert.equal(captures.length, 0); // no draw inside update
+    tasks.shift()();
     assert.equal(captures.length, 1); // initial capture
-    assert.deepEqual(phases, ['update', 'capture', 'shadow']);
+    assert.deepEqual(phases, ['update', 'shadow', 'capture', 'shadow']);
     phases.length = 0;
 
     textureVersion += 1;
@@ -156,18 +160,22 @@ test('bathymetry recaptures on movement, settled texture changes, and the lazy b
     assert.deepEqual(phases, ['update', 'shadow']);
 
     step(2100);
+    tasks.shift()();
     assert.equal(captures.length, 2); // settled texture change recaptures
 
     step(2100);
     assert.equal(captures.length, 2); // no new version, no early recapture
 
     step(15100);
+    tasks.shift()();
     assert.equal(captures.length, 3); // lazy periodic backstop
 
     camera.position.set(30000 * 0.13, 0, 100);
     step(16);
+    tasks.shift()();
     assert.equal(captures.length, 4); // recentre on movement
     assert.equal(captures.at(-1).x, 30000 * 0.13);
+    runtime.dispose();
   } finally {
     performance.now = originalNow;
   }
@@ -203,5 +211,10 @@ test('optical surface visibility can be gated without hiding dynamic water', () 
 
   assert.equal(water.mesh.visible, true);
   assert.equal(runtime.opticalSurface.visible, false);
+  runtime.update({ dt: 0.016, camera, visible: true, opticalVisible: true });
+  assert.equal(runtime.opticalSurface.visible, true);
+  camera.position.z = -10;
+  runtime.update({ dt: 0.016, camera, visible: true, opticalVisible: true });
+  assert.equal(runtime.opticalSurface.visible, false, 'underwater views expose the real seabed');
   runtime.dispose();
 });

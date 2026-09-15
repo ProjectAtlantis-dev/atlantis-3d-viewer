@@ -1,3 +1,4 @@
+import { createBathymetryCaptureScene } from './terrain-bathymetry-scene.js';
 import * as THREE from 'three';
 import { WebGLWaterSimulation } from './webgl-water-sim.js';
 import { createWebGLWaterSunShadow } from './webgl-water-sun-shadow.js';
@@ -47,8 +48,8 @@ const SKY_GLSL = /* glsl */ `
   }
 `;
 
-export function prepareBathymetryTerrainTiles(terrainRoot) {
-  return prepareTerrainTilesForBathymetry(terrainRoot);
+export function prepareBathymetryTerrainTiles(terrainRoot, options) {
+  return prepareTerrainTilesForBathymetry(terrainRoot, options);
 }
 
 // Stochastic de-tiling: each FFT cascade repeats every uL metres, which
@@ -864,17 +865,19 @@ export function createWebGLWater({
   // ortho camera into a half-float target. The surface shader turns it into
   // water-column depth (surface is z = 0), driving the Beer-Lambert veil.
   // Alpha 0 where nothing drew = no coverage.
-  const bathyTarget = new THREE.WebGLRenderTarget(bathySize, bathySize, {
+  let bathyTarget = new THREE.WebGLRenderTarget(bathySize, bathySize, {
     type: THREE.HalfFloatType,
     magFilter: THREE.LinearFilter,
     minFilter: THREE.LinearFilter,
     depthBuffer: true,
     stencilBuffer: false,
   });
+  let pendingBathyTarget = bathyTarget.clone();
   uniforms.uBathy.value = bathyTarget.texture;
   const sunShadow = createWebGLWaterSunShadow(renderer, uniforms);
   uniforms.uSunShadow.value = sunShadow.texture;
   const BATHY_CAM_H = 10000;
+  const captureScene = createBathymetryCaptureScene();
   const bathyCamera = new THREE.OrthographicCamera(
     -bathyExtent / 2, bathyExtent / 2,
     bathyExtent / 2, -bathyExtent / 2,
@@ -984,7 +987,9 @@ export function createWebGLWater({
       );
     },
 
-    captureBathymetry({ scene, terrainRoot, centerXY }) {
+    captureBathymetry({ scene, terrainRoot, centerXY, tiles = null, clear = true, commit = true }) {
+      ({ scene, terrainRoot } = captureScene.prepare(terrainRoot, tiles));
+      tiles = null; // The isolated scene already contains only this batch.
       if (bathyCamera.parent !== terrainRoot) terrainRoot.add(bathyCamera);
       bathyCamera.position.set(centerXY.x, centerXY.y, BATHY_CAM_H);
 
@@ -993,6 +998,7 @@ export function createWebGLWater({
       const prevBackground = scene.background;
       const prevAlpha = renderer.getClearAlpha();
       const prevSortObjects = renderer.sortObjects;
+      const prevAutoClear = renderer.autoClear;
       renderer.getClearColor(prevClearColor);
       const prevVisible = mesh.visible;
       // This capture is the largest remaining in-frame stall, and its three
@@ -1000,11 +1006,12 @@ export function createWebGLWater({
       // the draw can stall on the GPU, and restoration touches every tile
       // again. Time them apart so the next capture names its own cost.
       const captureStartedAt = performance.now();
-      const restoreTerrainTiles = prepareBathymetryTerrainTiles(terrainRoot);
+      const restoreTerrainTiles = prepareBathymetryTerrainTiles(terrainRoot, { tiles });
       const renderCallbacks = [];
       const stats = { tiles: 0, textured: 0, untexturedIds: [] };
       for (const tile of terrainRoot.children) {
         if (!tile.isMesh || !/^\d+-\d+-\d+$/.test(tile.userData?.tileId ?? '')) continue;
+        if (tiles != null && !tiles.has(tile)) continue;
         stats.tiles += 1;
         if (tile.material?.map) stats.textured += 1;
         else if (stats.untexturedIds.length < 16) stats.untexturedIds.push(tile.userData.tileId);
@@ -1023,8 +1030,9 @@ export function createWebGLWater({
       const prepareMs = performance.now() - captureStartedAt;
       const drawStartedAt = performance.now();
       try {
-        renderer.setRenderTarget(bathyTarget);
-        renderer.clear();
+        renderer.setRenderTarget(pendingBathyTarget);
+        renderer.autoClear = false;
+        if (clear) renderer.clear();
         renderer.render(scene, bathyCamera);
       } finally {
         stats.drawMs = Number((performance.now() - drawStartedAt).toFixed(1));
@@ -1034,12 +1042,17 @@ export function createWebGLWater({
         scene.background = prevBackground;
         mesh.visible = prevVisible;
         renderer.sortObjects = prevSortObjects;
+        renderer.autoClear = prevAutoClear;
         for (const [tile, callback] of renderCallbacks) tile.onBeforeRender = callback;
         restoreTerrainTiles();
       }
-      uniforms.uBathyCenter.value.set(centerXY.x, centerXY.y);
-      uniforms.uBathyExtent.value = bathyExtent;
-      sunShadow.invalidate();
+      if (commit) {
+        [bathyTarget, pendingBathyTarget] = [pendingBathyTarget, bathyTarget];
+        uniforms.uBathy.value = bathyTarget.texture;
+        uniforms.uBathyCenter.value.set(centerXY.x, centerXY.y);
+        uniforms.uBathyExtent.value = bathyExtent;
+        sunShadow.invalidate();
+      }
       stats.prepareMs = Number(prepareMs.toFixed(1));
       stats.totalMs = Number((performance.now() - captureStartedAt).toFixed(1));
       stats.restoreMs = Number(
@@ -1057,6 +1070,7 @@ export function createWebGLWater({
     dispose() {
       bathyCamera.parent?.remove(bathyCamera);
       bathyTarget.dispose();
+      pendingBathyTarget.dispose();
       sunShadow.dispose();
       bathyMaterial.dispose();
       sim.dispose();

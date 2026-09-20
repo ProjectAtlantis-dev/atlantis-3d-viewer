@@ -9,3 +9,6 @@ public/segmentation-results/
 .env
 .env.*
 .DS_Store
+
+# Machine-specific integration notes.
+/CONTROLLED_PORT.md

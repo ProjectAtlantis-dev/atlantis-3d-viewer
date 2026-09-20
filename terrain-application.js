@@ -1,3 +1,6 @@
+import {createObjectFunctions} from './vehicles/object-functions.js';
+import {createDemoStatusPanel} from './vehicles/demo-status-panel.js';
+import {createVehicleIdentityLabels} from './vehicles/identity-labels.js';
 // UX WIP scene: preserve baseline rendering, layer in map mode + movement + HUD.
 import * as THREE from 'three';
 import { applyFlightCameraOrientation } from './terrain-camera-orientation.js';
@@ -38,14 +41,21 @@ import {
   installTerrainKeyboardControls,
   installTerrainPointerControls,
 } from './terrain-controls.js';
-import { stepVehicleDrive } from './terrain-vehicle.js';
-import { createTerrainVehicleRuntime } from './terrain-vehicle-runtime.js';
+import { createTerrainVehicleSystemFromAssets } from './vehicles/terrain-vehicle-system.js';
+import { createTerrainSimulationRuntime } from './sim/terrain-simulation-runtime.js';
+import { createLayeredDefenseRuntime } from './defense/layered-defense-runtime.js';
+import { createHeadlessDefenseClient } from './defense/headless-defense-client.js';
+import { consumeViewerAccess, keepViewerSessionAlive } from './defense/viewer-access.js';
+import {createPlayerPresence} from './players/player-presence.js';
+import { createServerControlClient } from './vehicles/server-control-client.js';
+import { createTerrainVehicleCoordinates } from './terrain-vehicle-coordinates.js';
 import { createTileHistory, terrainFogDistance, tileDepthFromId } from './terrain-tile-runtime.js';
 import { createTextureStreamer, rendererTextureAnisotropy } from './terrain-texture-streamer.js';
 import { createTerrainTextureDiagnostics } from './terrain-texture-diagnostics.js';
 import { evaluateTerrainRefetch, summarizeTerrainCamera, terrainCameraCoordinates, terrainCameraGridPosition, terrainCameraStereoPosition, terrainDemandLag, terrainInspectorCameraScenePosition } from './terrain-tile-fetch.js';
 import { summarizeDemandBacklog } from './terrain-demand-backlog.js';
 import { collectTerrainDebugMeshes, createTerrainHoverOutlineController, createTerrainMapGridController, formatTerrainSeamDiagnostic, summarizeTerrainMesh, terrainMeshWaterDiagnostics } from './terrain-debug-runtime.js';
+import { createDraggablePanel } from './draggable-panel.js';
 import { createTerrainFetchRuntime } from './terrain-fetch-runtime.js';
 import { classifyDemSource } from './terrain-tile-quality.js';
 import { createTerrainTileSet } from './terrain-tile-set.js';
@@ -183,11 +193,8 @@ if (window.location.search) {
 }
 // Flask is the viewer's only backend. It owns terrain/asset reconciliation
 // and reads the shared catalog without exposing the asset service to clients.
-const VEHICLE_STATE_ENDPOINT = '/api/vehicle_state';
 const ASSETS_ENDPOINT = '/api/assets';
 const ASSETS_FETCH_TIMEOUT_MS = 1500;
-const VEHICLE_SAVE_FETCH_TIMEOUT_MS = 1500;
-const VEHICLE_SAVE_FAILURE_COOLDOWN_MS = 15000;
 
 // Use summer daytime in Nuuk so textured ground is clearly visible.
 const referenceDate = new Date('2025-07-01T12:00:00Z');
@@ -236,8 +243,12 @@ const ATMOSPHERE_TEXTURE_FILES = [
 const anchorLon = DEFAULT_LOCATION.lon;
 const anchorLat = DEFAULT_LOCATION.lat;
 
+const simulationAccess = consumeViewerAccess(window.location, window.history);
+const viewerSession=keepViewerSessionAlive(simulationAccess,{onError:message=>console.error(message)});
+window.addEventListener('pagehide',()=>viewerSession.dispose(),{once:true});
 const startupAssetsResponse = await loadTerrainStartupAssets({
-  endpoint: ASSETS_ENDPOINT,
+  endpoint: simulationAccess?.terrainCatalog ? `/api/simulation/${simulationAccess.gameId}/terrain-assets` : ASSETS_ENDPOINT,
+  headers: simulationAccess?.terrainCatalog ? {Authorization:`Bearer ${simulationAccess.token}`} : {},
   timeoutMs: ASSETS_FETCH_TIMEOUT_MS,
 });
 const {
@@ -255,14 +266,6 @@ bootLog('assets.fetch.ok', {
 });
 // Force immediate flush only after the required startup request succeeds.
 flushClientLogQueue();
-const VEHICLE_DEFINITION = startupAssetsResponse.vehicle_definition;
-const VEHICLE_HEADLIGHTS = (
-  VEHICLE_DEFINITION.headlights != null &&
-  typeof VEHICLE_DEFINITION.headlights === 'object'
-)
-  ? VEHICLE_DEFINITION.headlights
-  : null;
-
 const scene = new THREE.Scene();
 const _mapBg = new THREE.Color(0x222222);
 
@@ -398,6 +401,10 @@ renderer.domElement.addEventListener('contextmenu', event => event.preventDefaul
 let tileInspectorRuntime = null;
 let bathymetryMapRuntime = null;
 let hudCollapsed = true;
+// Render callbacks can fire while the async application bootstrap is still
+// awaiting assets. Initialize HUD caches before anything can request a frame.
+let lastHudHtml = '';
+let lastAltText = '';
 
 const {
   hud, hudContent, gotoPanel, alt, gameClock: gameClockEl,
@@ -578,7 +585,13 @@ if (tuningPanelOpen) {
   tuningBody.style.display = 'block';
   document.getElementById('tuning-toggle').innerHTML = '&#9650;';
 }
+const tuningPanelDrag = createDraggablePanel({
+  panel: tuningPanel,
+  handle: tuningHeader,
+  storageKey: 'atlantis-panel:scene-settings',
+});
 tuningHeader.onclick = () => {
+  if (tuningPanelDrag.consumeClick()) return;
   tuningPanelOpen = !tuningPanelOpen;
   tuningBody.style.display = tuningPanelOpen ? 'block' : 'none';
   document.getElementById('tuning-toggle').innerHTML = tuningPanelOpen ? '&#9650;' : '&#9660;';
@@ -1353,23 +1366,90 @@ function paramNumber(_name, fallback) {
   return fallback;
 }
 
-const ASSET_VEHICLE_INSTANCES = Array.isArray(startupAssetsResponse.vehicle_instances)
-  ? startupAssetsResponse.vehicle_instances
-  : [];
-const vehicleRuntime = createTerrainVehicleRuntime({
-  vehicleDefinition: VEHICLE_DEFINITION,
-  vehicleHeadlights: VEHICLE_HEADLIGHTS,
-  assetVehicleInstances: ASSET_VEHICLE_INSTANCES,
+const vehicleCoordinates = createTerrainVehicleCoordinates(() => terrainPipelineState, anchorLat, anchorLon);
+const vehicleSystem = createTerrainVehicleSystemFromAssets({
   startupAssetsResponse,
-  vehicleStateEndpoint: VEHICLE_STATE_ENDPOINT,
-  vehicleSaveTimeoutMs: VEHICLE_SAVE_FETCH_TIMEOUT_MS,
-  vehicleSaveFailureCooldownMs: VEHICLE_SAVE_FAILURE_COOLDOWN_MS,
-  mouseSensitivity: MOUSE_SENS,
-  scene, camera, renderer, terrainRoot, controls, mouseNDC, raycaster,
-  up, east, north, anchorLat, anchorLon,
-  paramNumber, bootLog, enqueueClientLog,
-  getSunDirection: () => sunDirection,
+  fallbackInstance: { lat: anchorLat, lon: anchorLon, headingDeg: 0, z: 0 },
+  runtimeOptions: {
+    coordinates: vehicleCoordinates,
+    mouseSensitivity: MOUSE_SENS,
+    scene, camera, renderer, terrainRoot, controls, mouseNDC, raycaster,
+    up, east, north, anchorLat, anchorLon,
+    paramNumber, bootLog, enqueueClientLog,
+    getSunDirection: () => sunDirection,
+    getTerrainMeshes: activeTerrainMeshes,
+    requestRender,
+    gameId: startupAssetsResponse.defense_definition?.authority?.gameId ?? 'default',
+  },
 });
+const defenseRuntime = createLayeredDefenseRuntime({
+  config: startupAssetsResponse.defense_definition,
+  terrainRoot,
+  camera,
+  renderer,
+  raycaster,
+  getPlacementCamera: () => (controls.mapMode ? mapCam : camera),
+  requestRender,
+  bootLog,
+  anchorLat,
+  anchorLon,
+});
+if(startupAssetsResponse.simulation_snapshot)vehicleSystem.applyAuthoritativeSnapshot(startupAssetsResponse.simulation_snapshot);
+const playerPresence = createPlayerPresence({terrainRoot,access:simulationAccess,anchorLat,anchorLon,requestRender});
+if (simulationAccess?.controlVehicleId) vehicleSystem.setServerControls(createServerControlClient({
+  access: simulationAccess, onError: error => bootLog('vehicle.authority.error', {message:error.message}, 'warn'),
+}));
+const objectFunctions=createObjectFunctions({access:simulationAccess,onPickMode:active=>{renderer.domElement.style.cursor=active?'crosshair':'';if(active&&!controls.mapMode)toggleMapMode();}});
+function objectTargetCoordinates(id){
+  const vehicle=vehicleSystem.snapshotRegistry().find(v=>v.id===id);
+  if(vehicle)return {...vehicleCoordinates.toGeographic(vehicle.position.x,vehicle.position.y),assetId:id};
+  let target=null;scene.traverse(object=>{if(object.userData.instanceId===id)target=object;});
+  if(!target)return {};
+  const point=terrainRoot.worldToLocal(target.getWorldPosition(new THREE.Vector3()));
+  return {...vehicleCoordinates.toGeographic(point.x,point.y),assetId:id};
+}
+function selectObjectFunctions(id){
+  if(objectFunctions.isPickingTarget){objectFunctions.consumeMapTarget(objectTargetCoordinates(id));requestRender();return;}
+  vehicleSystem.selectVehicle(id);objectFunctions.select(id);requestRender();
+}
+function pickFunctionObject(event){
+  const rect=renderer.domElement.getBoundingClientRect();
+  mouseNDC.set((event.clientX-rect.left)/rect.width*2-1,-(event.clientY-rect.top)/rect.height*2+1);
+  raycaster.setFromCamera(mouseNDC,controls.mapMode?mapCam:camera);
+  const roots=[];scene.traverse(object=>{if(object.userData.vehicleId||object.userData.instanceId)roots.push(object);});
+  for(const hit of raycaster.intersectObjects(roots,true)){
+    for(let object=hit.object;object;object=object.parent){
+      const id=object.userData.vehicleId??object.userData.instanceId;
+      if(id)return id;
+    }
+  }
+  return null;
+}
+const vehicleIdentityLabels=createVehicleIdentityLabels({getVehicles:vehicleSystem.snapshotRegistry,terrainRoot,selectVehicle:selectObjectFunctions});
+// Only the authenticated owner's portfolio receives bankAssetId in terrain-assets.
+const fleetAuthorized=Boolean(simulationAccess?.terrainCatalog);
+const fleetOwnedIds=new Set(fleetAuthorized?startupAssetsResponse.vehicle_instances.filter(v=>v.bankAssetId).map(v=>v.bankAssetId):[]);
+const demoStatusPanel=createDemoStatusPanel({getVehicles:vehicleSystem.snapshotRegistry,selectVehicle:selectObjectFunctions,ownedIds:fleetOwnedIds,authorized:fleetAuthorized});
+if(startupAssetsResponse.simulation_snapshot)demoStatusPanel.applySnapshot(startupAssetsResponse.simulation_snapshot);
+const defenseAuthorityClient = defenseRuntime.config.authority.mode === 'remote'
+  ? createHeadlessDefenseClient({
+    runtime: {
+      applyAuthoritativeSnapshot(snapshot) { vehicleSystem.applyAuthoritativeSnapshot(snapshot); playerPresence.applyAuthoritativeSnapshot(snapshot); defenseRuntime.applyAuthoritativeSnapshot(snapshot); demoStatusPanel.applySnapshot(snapshot); objectFunctions.applySnapshot(snapshot); },
+      setAuthorityError: defenseRuntime.setAuthorityError,
+    },
+    access: simulationAccess,
+    authority: defenseRuntime.config.authority,
+    bootLog,
+    requestRender,
+  })
+  : null;
+const simulationRuntime = createTerrainSimulationRuntime({
+  fixedStepSeconds: 1 / defenseRuntime.config.fixedStepHz,
+  maxCatchUpSeconds: MAX_REALTIME_STEP_SECONDS,
+});
+simulationRuntime.add('vehicles', vehicleSystem);
+if (defenseAuthorityClient != null) simulationRuntime.add('defense-authority-client', defenseAuthorityClient);
+simulationRuntime.add('layered-defense', defenseRuntime);
 
 const normalPass = new NormalPass(scene, camera);
 // The ground ring's clipmap transform lives in its custom vertex shader;
@@ -1588,7 +1668,7 @@ const terrainTileSet = createTerrainTileSet({
     getHeading: getTerrainViewHeading,
   },
   log: tileLog,
-  vehicle: vehicleRuntime,
+  vehicle: vehicleSystem,
   events: {
     onEvictions: details => enqueueClientLog('info', 'terrain.eviction.audit', details),
     onCoverageError: details => {
@@ -1688,6 +1768,7 @@ function toggleRetroMode() {
 buildingsRuntime = createTerrainBuildingsRuntime({
   terrainRoot,
   pipelineState: terrainPipelineState,
+  modelCatalog: startupAssetsResponse.building_definition,
   exaggeration: EXAG,
   bootLog,
   readCameraPose: () => [
@@ -1943,7 +2024,9 @@ function reportHitch(hitch) {
   });
 }
 
-function markSceneMutated() { renderBackend.markSceneMutated(); }
+function markSceneMutated() {
+  renderBackend.markSceneMutated();
+}
 
 function hasActiveKeyInput() {
   return Object.values(controls.keys).some(Boolean);
@@ -1957,7 +2040,8 @@ function needsContinuousRender() {
     Math.abs(controls.strafeSpeed) > 1e-3 ||
     Math.abs(controls.verticalSpeed) > 1e-3 ||
     Math.abs(controls.bank) > 1e-4 ||
-    vehicleRuntime.vehicleControlActive ||
+    vehicleSystem.vehicleControlActive ||
+    defenseRuntime.isActive() ||
     gameClockState.stopGameTimeMs != null ||
     // Animated water must hold the loop open on backends that actually idle
     // (WebGPU; the WebGL backend never stops once started). Mirrors the
@@ -2038,7 +2122,7 @@ const terrainFetchRuntime = createTerrainFetchRuntime({
       cameraRuntimeState.aglValid ? cameraRuntimeState.agl : null
     ),
   },
-  vehicle: vehicleRuntime,
+  vehicle: vehicleSystem,
   terrain: terrainTileSet,
   logger: { enqueue: enqueueClientLog, boot: bootLog },
   events: terrainFetchEvents,
@@ -2096,7 +2180,7 @@ function raycastGroundAltitude(eastM, northM, startAltM) {
 const flyToTileRuntime = createTerrainFlyToTileRuntime({
   camera, anchorPosition, east, north, up, controls, cameraRuntimeState,
   pipelineState: terrainPipelineState, anchorLat, anchorLon,
-  exitVehicle: () => vehicleRuntime.setVehicleControlActive(false, 'fly-to-tile'),
+  exitVehicle: () => vehicleSystem.setVehicleControlActive(false, 'fly-to-tile'),
   applyCameraOrientation,
   requestFetch: () => terrainFetchRuntime.request(),
   requestRender,
@@ -2223,6 +2307,7 @@ window.addEventListener('beforeunload', () => {
   flushClientLogQueue({ useBeacon: true });
 });
 window.addEventListener('beforeunload', saveGameClock);
+window.addEventListener('beforeunload', () => simulationRuntime.dispose(), { once: true });
 
 // Restore saved camera position (lat/lon/alt are origin-independent)
 try {
@@ -2309,9 +2394,8 @@ terrainPipelineState.ready = true;
 if (!bootFlyToTileId || !flyToTileRuntime.flyToTile(bootFlyToTileId).ok) {
   terrainFetchRuntime.request();
 }
-buildingsRuntime.start();
-vehicleRuntime.loadVehicleState();
-vehicleRuntime.loadVehicleModel();
+buildingsRuntime.start().catch(error=>bootLog('buildings.start.failed',{message:error.message},'error'));
+await simulationRuntime.init({ scene, terrainRoot, camera });
 
 window.takramDebug = {
   sceneMode: 'clouds-terrain-managed-flask-ux-wip',
@@ -2332,12 +2416,27 @@ window.takramDebug = {
   fetchTiles: terrainFetchRuntime.request,
   setBuildingsVisible: visible => buildingsRuntime.setVisible(visible),
   getBuildingsMesh: () => buildingsRuntime.getMesh(),
+  getRenderStatistics: () => ({render:{...renderer.info.render},memory:{...renderer.info.memory},frameSections:{...frameSections}}),
+  getBuildingPresentationStatus: () => buildingsRuntime.getPresentationStatus(),
   setBathymetryMapVisible: visible => bathymetryMapRuntime.setActive(visible),
   getBathymetryMapGroup: () => bathymetryMapRuntime.group,
-  saveVehicleState: reason => vehicleRuntime.saveVehicleState(reason ?? 'debug-api'),
-  loadVehicleState: vehicleRuntime.loadVehicleState,
-  setVehicleControlActive: active => vehicleRuntime.setVehicleControlActive(Boolean(active), 'debug-api'),
-  getVehicleControlActive: () => vehicleRuntime.vehicleControlActive,
+  saveVehicleState: reason => vehicleSystem.saveVehicleState(reason ?? 'debug-api'),
+  loadVehicleState: vehicleSystem.loadVehicleState,
+  setVehicleControlActive: active => vehicleSystem.setVehicleControlActive(Boolean(active), 'debug-api'),
+  getVehicleControlActive: () => vehicleSystem.vehicleControlActive,
+  getVehicleRegistry: vehicleSystem.snapshotRegistry,
+  selectVehicle: id => vehicleSystem.selectVehicle(id),
+  defense: {
+    getSnapshot: defenseRuntime.getSnapshot,
+    resetScenario: defenseRuntime.resetScenario,
+    spawnTarget: defenseRuntime.spawnTarget,
+    setVisible: defenseRuntime.setVisible,
+    beginPlacement: defenseRuntime.beginPlacement,
+    cancelPlacement: defenseRuntime.cancelPlacement,
+    placeLayerAt: defenseRuntime.placeLayerAt,
+    getBuildState: defenseRuntime.getBuildState,
+    getAuthorityStatus: () => defenseAuthorityClient?.getStatus() ?? { connected: false, mode: 'local' },
+  },
   gpuProfiler: renderBackend.gpuProfiler ?? null,
   setGpuProfilerEnabled: enabled => renderBackend.gpuProfiler?.setEnabled(Boolean(enabled)) ?? false,
   setGpuProfilerSampleInterval: frames => renderBackend.gpuProfiler?.setSampleInterval(frames) ?? null,
@@ -2482,7 +2581,7 @@ function updateMovement(dt) {
   const lookLeftPressed = Boolean(controls.keys.ArrowLeft);
   const lookRightPressed = Boolean(controls.keys.ArrowRight);
 
-  if (vehicleRuntime.vehicleControlActive && !controls.mapMode) {
+  if (vehicleSystem.vehicleControlActive && !controls.mapMode) {
     controls.speed = 0;
     controls.strafeSpeed = 0;
     controls.verticalSpeed = 0;
@@ -2491,29 +2590,16 @@ function updateMovement(dt) {
     controls.forwardLockThrottle = 0;
     controls.lookYawOffset = 0;
     cameraRuntimeState.forwardLockCoasting = false;
-    if (!vehicleRuntime.vehicleLoaded) {
-      vehicleRuntime.setVehicleControlActive(false, 'vehicle-unloaded');
-      return;
-    }
-    const steer = (leftPressed ? 1 : 0) + (rightPressed ? -1 : 0);
-    const drive = (forwardPressed ? 1 : 0) + (backPressed ? -1 : 0);
-    const driveStep = stepVehicleDrive({
-      dt, heading: vehicleRuntime.vehicleHeadingRad, speed: vehicleRuntime.vehicleSpeed, steer, drive,
-      groundNormalX: vehicleRuntime.vehicleGroundNormal.x, groundNormalY: vehicleRuntime.vehicleGroundNormal.y,
-      acceleration: vehicleRuntime.VEHICLE_ACCEL, brake: vehicleRuntime.VEHICLE_BRAKE,
-      steerSpeed: vehicleRuntime.VEHICLE_STEER_SPEED, maxSpeed: vehicleRuntime.VEHICLE_DRIVE_SPEED,
+    const vehicleStep = vehicleSystem.updateMovement({
+      dt,
+      mapMode: controls.mapMode,
+      forwardPressed,
+      backPressed,
+      leftPressed,
+      rightPressed,
+      keys: controls.keys,
     });
-    vehicleRuntime.vehicleHeadingRad = driveStep.heading;
-    vehicleRuntime.vehicleSpeed = driveStep.speed;
-    if (vehicleRuntime.vehicleSpeed !== 0 || steer !== 0) {
-      vehicleRuntime.vehicleGroup.position.x += driveStep.deltaX;
-      vehicleRuntime.vehicleGroup.position.y += driveStep.deltaY;
-      vehicleRuntime.vehicleMarker.position.x = vehicleRuntime.vehicleGroup.position.x;
-      vehicleRuntime.vehicleMarker.position.y = vehicleRuntime.vehicleGroup.position.y;
-      vehicleRuntime.vehicleSnapPending = true;
-      vehicleRuntime.throttledVehicleSave();
-      cameraRuntimeState.lastMoveTime = performance.now();
-    }
+    if (vehicleStep.moved) cameraRuntimeState.lastMoveTime = vehicleStep.movedAt;
     return;
   }
 
@@ -2633,9 +2719,6 @@ function updateMovement(dt) {
   clampAltitude();
 }
 
-let lastHudHtml = '';
-let lastAltText = '';
-
 function updateHud() {
   setTerrainGotoCollapsed(gotoPanel, hudCollapsed);
   const rel = camera.position.clone().sub(anchorPosition);
@@ -2660,7 +2743,7 @@ function updateHud() {
       + ` · server ${demandLag.servedX.toFixed(0)}, ${demandLag.servedY.toFixed(0)}`
       + ` · lag <span style="color:${demandLagColor}">${demandLag.distanceM.toFixed(0)}m</span>`;
   const speedKmh = Math.hypot(controls.speed, controls.strafeSpeed) * 3.6;
-  const headingForHud = vehicleRuntime.vehicleControlActive ? vehicleRuntime.vehicleHeadingRad : controls.yaw;
+  const headingForHud = vehicleSystem.vehicleControlActive ? vehicleSystem.vehicleHeadingRad : controls.yaw;
   const { degrees: deg, compass } = compassHeading(headingForHud);
   // Heightmap and texture pipeline readouts are commented out: they were the
   // most expensive rows to assemble (several Map size reads plus conditional
@@ -2694,8 +2777,8 @@ function updateHud() {
         ? 'MAP'
         : retroRuntime.active
           ? 'RETRO'
-          : (vehicleRuntime.vehicleControlActive ? 'VEHICLE' : 'FLIGHT');
-  const modeHtml = vehicleRuntime.vehicleControlActive
+          : (vehicleSystem.vehicleControlActive ? 'VEHICLE' : 'FLIGHT');
+  const modeHtml = vehicleSystem.vehicleControlActive
     ? '<span style="color:#ff3b30">VEHICLE</span>'
     : modeLabel;
   const gridlinesLine = gridlinesRuntime.active
@@ -2763,7 +2846,7 @@ function updateHud() {
     waterOverlayLine,
     hydrographyOverlayLine,
     procgenLine,
-    vehicleRuntime.vehicleControlActive
+    vehicleSystem.vehicleControlActive
       ? 'W/S drive, A/D steer, mouse orbit camera, Esc exits vehicle control'
       : cameraRuntimeState.driftMode
         ? 'W/S speed, A/D bank and turn, ←/→ glance, Q/Z altitude'
@@ -2805,7 +2888,7 @@ function updateHud() {
       ? '  [TILE INSPECTOR]'
       : (controls.seamMode
         ? '  [SEAMS]'
-        : (controls.mapMode ? '  [MAP]' : (vehicleRuntime.vehicleControlActive ? '  [VEHICLE]' : ''))));
+        : (controls.mapMode ? '  [MAP]' : (vehicleSystem.vehicleControlActive ? '  [VEHICLE]' : ''))));
   if (altText !== lastAltText) {
     alt.textContent = altText;
     lastAltText = altText;
@@ -2843,7 +2926,7 @@ function resetView() {
   // remembered retro preference too; a plain refresh still restores it.
   retroRuntime.setActive(false);
   tileInspectorRuntime?.setPresentation('hidden');
-  vehicleRuntime.setVehicleControlActive(false, 'reset');
+  vehicleSystem.setVehicleControlActive(false, 'reset');
   controls.mapPanEast = 0;
   controls.mapPanNorth = 0;
   controls.mapZoom = DEFAULT_MAP_ZOOM;
@@ -2950,7 +3033,7 @@ function toggleTileInspector() {
     cameraRuntimeState.forwardLockCoasting = false;
     controls.lookYawOffset = 0;
     controls.strafeSpeed = 0;
-    vehicleRuntime.setVehicleControlActive(false, 'inspector-mode');
+    vehicleSystem.setVehicleControlActive(false, 'inspector-mode');
     controls.mapPanEast = 0;
     controls.mapPanNorth = 0;
     updateMapCamera();
@@ -2978,7 +3061,7 @@ function toggleMapMode() {
   controls.lookYawOffset = 0;
   controls.strafeSpeed = 0;
   if (controls.mapMode) {
-    vehicleRuntime.setVehicleControlActive(false, 'map-mode');
+    vehicleSystem.setVehicleControlActive(false, 'map-mode');
   }
   syncMapModePresentation();
   controls.mapPanEast = 0;
@@ -3009,7 +3092,7 @@ function toggleSeamMode() {
   controls.lookYawOffset = 0;
   controls.strafeSpeed = 0;
   if (controls.mapMode) {
-    vehicleRuntime.setVehicleControlActive(false, 'seam-mode');
+    vehicleSystem.setVehicleControlActive(false, 'seam-mode');
   }
   controls.mapPanEast = 0;
   controls.mapPanNorth = 0;
@@ -3062,7 +3145,7 @@ function toggleHydrographyOverlay() {
 
 installTerrainKeyboardControls({
   controls,
-  isVehicleActive: () => vehicleRuntime.vehicleControlActive,
+  isVehicleActive: () => vehicleSystem.vehicleControlActive,
   onForwardLockChange: nextLocked => {
     if (nextLocked === cameraRuntimeState.driftMode) return;
     cameraRuntimeState.forwardLockCoasting = !nextLocked && Math.abs(controls.speed) > 1e-3;
@@ -3081,14 +3164,16 @@ installTerrainKeyboardControls({
     requestRender();
   },
   onEscapeVehicle: () => {
-    vehicleRuntime.saveVehicleState('escape', { snapToGround: true, requireGroundedZ: false, bypassSnapThrottle: true });
-    vehicleRuntime.setVehicleControlActive(false, 'escape', { skipExitSave: true });
+    vehicleSystem.saveVehicleState('escape', { snapToGround: true, requireGroundedZ: false, bypassSnapThrottle: true });
+    vehicleSystem.setVehicleControlActive(false, 'escape', { skipExitSave: true });
   },
   onToggleMap: toggleMapMode,
   onFlyToTile: promptFlyToTile,
   onToggleHeadlights: () => {
-    for (const light of vehicleRuntime.vehicleHeadlightSpots) light.visible = !light.visible;
+    vehicleSystem.toggleHeadlights();
   },
+  onToggleAircraftEngine: () => vehicleSystem.toggleEngine(),
+  onCycleVehicleCamera: () => vehicleSystem.cycleCameraMode(),
   onChanged: requestRender,
 });
 
@@ -3097,23 +3182,28 @@ installTerrainPointerControls({
   controls,
   mouseSensitivity: MOUSE_SENS,
   mapPanFactor: MAP_PAN_FACTOR,
-  isVehicleActive: () => vehicleRuntime.vehicleControlActive,
+  isVehicleActive: () => vehicleSystem.vehicleControlActive,
   onVehicleOrbit: (movementX, movementY) => {
-    vehicleRuntime.vehicleCameraOrbitYaw -= movementX * vehicleRuntime.VEHICLE_CAMERA_ORBIT_SENS;
-    vehicleRuntime.vehicleCameraOrbitPitch = THREE.MathUtils.clamp(
-      vehicleRuntime.vehicleCameraOrbitPitch + movementY * vehicleRuntime.VEHICLE_CAMERA_ORBIT_SENS,
-      vehicleRuntime.VEHICLE_CAMERA_ORBIT_PITCH_MIN,
-      vehicleRuntime.VEHICLE_CAMERA_ORBIT_PITCH_MAX,
-    );
+    vehicleSystem.orbitCamera(movementX, movementY);
   },
   onMapCameraChanged: updateMapCamera,
   onChanged: requestRender,
 });
 
 renderer.domElement.addEventListener('click', event => {
-  if (!controls.mapMode) {
-    return;
+  const canvasRect = renderer.domElement.getBoundingClientRect();
+  const vehicleId=controls.mapMode?vehicleSystem.vehicleIdFromMapPointer(event,mapCam,canvasRect):null;
+  const objectId=vehicleId??pickFunctionObject(event);
+  if(objectFunctions.isPickingTarget){
+    if(objectId){selectObjectFunctions(objectId);return;}
+    // pickFunctionObject set the ray for this exact canvas click.
+    const hit=raycaster.intersectObjects(collectTerrainDebugMeshes(terrainRoot,debugIntersectables))[0];
+    const point=hit?terrainRoot.worldToLocal(hit.point.clone()):null;
+    objectFunctions.consumeMapTarget(point?vehicleCoordinates.toGeographic(point.x,point.y):{});
+    requestRender();return;
   }
+  if(objectId){selectObjectFunctions(objectId);hideTileInfo();hideTileMenu();return;}
+  if(!controls.mapMode)return;
   const targets = collectTerrainDebugMeshes(terrainRoot, debugIntersectables);
   if (targets.length === 0) {
     return;
@@ -3360,7 +3450,7 @@ renderer.domElement.addEventListener('contextmenu', event => {
   event.preventDefault();
   const gridlines3dContextMenu = gridlinesRuntime.active && !controls.mapMode;
   if (!controls.mapMode && !gridlines3dContextMenu) {
-    vehicleRuntime.tryEnterVehicleControlFromPointer(event);
+    vehicleSystem.tryEnterVehicleControlFromPointer(event);
     return;
   }
   const targets = collectTerrainDebugMeshes(terrainRoot, debugIntersectables);
@@ -3391,10 +3481,8 @@ renderer.domElement.addEventListener(
       savePosition();
       updateMapCamera();
       requestRender();
-    } else if (vehicleRuntime.vehicleControlActive) {
-      const scale = zoomIn ? 0.9 : 1.1;
-      vehicleRuntime.VEHICLE_CAMERA_FOLLOW_DISTANCE = Math.max(8, Math.min(200, vehicleRuntime.VEHICLE_CAMERA_FOLLOW_DISTANCE * scale));
-      vehicleRuntime.VEHICLE_CAMERA_FOLLOW_HEIGHT = Math.max(2, Math.min(80, vehicleRuntime.VEHICLE_CAMERA_FOLLOW_HEIGHT * scale));
+    } else if (vehicleSystem.vehicleControlActive) {
+      vehicleSystem.zoomCamera(zoomIn);
       requestRender();
     } else {
       camera.fov *= zoomIn ? 0.95 : 1.05;
@@ -3533,17 +3621,14 @@ function renderFrame() {
     if (refetch.shouldFetch) terrainFetchRuntime.request();
   }
   const markWater = performance.now();
-  vehicleRuntime.snapVehicleToTerrain();
-  vehicleRuntime.updateDieselVolume();
-  vehicleRuntime.updateVehicleSuspension(dt);
-  if (vehicleRuntime.vehicleControlActive && !controls.mapMode) {
-    vehicleRuntime.updateVehicleFollowCamera();
-  }
-  vehicleRuntime.syncVehicleSunLight();
-  vehicleRuntime.syncVehicleShadowReceivers();
-  vehicleRuntime.updateVehicleShadowSystem();
-  vehicleRuntime.vehicleMarkerLayer.visible = controls.mapMode;
+  simulationRuntime.update({
+    elapsedDt,
+    frameDt: dt,
+    nowMs,
+    mapMode: controls.mapMode,
+  });
   mapGridController.setVisible(controls.seamMode && !tileInspectorRuntime.active);
+  vehicleIdentityLabels.update(controls.mapMode?mapCam:camera,renderer.domElement.getBoundingClientRect());
   if (controls.mapMode) {
     if (!tileInspectorRuntime.active) {
       mapGridController.update(collectTerrainDebugMeshes(terrainRoot, debugIntersectables));
@@ -3568,7 +3653,7 @@ function renderFrame() {
     camMarker.quaternion.setFromUnitVectors(markerForwardLocal, markerHeadingLocal);
     const markerScale = controls.mapZoom / DEFAULT_MAP_ZOOM;
     camMarker.scale.setScalar(markerScale);
-    vehicleRuntime.vehicleMarker.scale.setScalar(markerScale * vehicleRuntime.VEHICLE_MARKER_MAP_SCALE);
+    vehicleSystem.updateMarkerScale(markerScale);
     renderBackend.renderMap(scene, mapCam, _mapBg, diagnosticOverlayScene);
     renderBackend.stopRenderLoopIfIdle();
     cpuProfiler.end('frame-cpu', frameStartedAt);

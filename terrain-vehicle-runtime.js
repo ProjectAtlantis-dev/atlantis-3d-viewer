@@ -1,7 +1,15 @@
+import { trackVehicleTerrainFrame } from './terrain-vehicle-coordinates.js';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { rendererTextureAnisotropy } from './terrain-texture-streamer.js';
 import { tileDepthFromId } from './terrain-tile-runtime.js';
+import { createArcticSnowcat } from './vehicles/createArcticSnowcat.js';
+import {
+  createVehicleWheelRig,
+  discoverVehicleParts,
+  spinVehicleWheelRig,
+  summarizeVehicleWheelRig,
+} from './vehicles/ground-parts.js';
 import {
   createVehiclePersistenceRuntime,
   normalizeSavedVehicleState,
@@ -16,22 +24,30 @@ export function createTerrainVehicleRuntime({
   vehicleDefinition: VEHICLE_DEFINITION,
   vehicleHeadlights: VEHICLE_HEADLIGHTS,
   assetVehicleInstances: ASSET_VEHICLE_INSTANCES,
+  vehicleInstance: VEHICLE_INSTANCE = null,
+  vehicleId: VEHICLE_ID = null,
   startupAssetsResponse,
   vehicleStateEndpoint: VEHICLE_STATE_ENDPOINT,
+  vehiclePersistenceMethod: VEHICLE_PERSISTENCE_METHOD = 'POST',
+  createVehiclePersistenceBody: CREATE_VEHICLE_PERSISTENCE_BODY = null,
   vehicleSaveTimeoutMs: VEHICLE_SAVE_FETCH_TIMEOUT_MS,
   vehicleSaveFailureCooldownMs: VEHICLE_SAVE_FAILURE_COOLDOWN_MS,
   mouseSensitivity: MOUSE_SENS,
   scene, camera, renderer, terrainRoot, controls, mouseNDC, raycaster,
-  up, east, north, anchorLat, anchorLon,
+  up, east, north, anchorLat, anchorLon, coordinates,
   paramNumber, bootLog, enqueueClientLog,
   getSunDirection,
+  requestRender = () => {},
   windowImpl = globalThis.window,
 } = {}) {
   // ── Patria AMV vehicle ──────────────────────────────────────────────────
-  if (ASSET_VEHICLE_INSTANCES.length === 0) {
-    throw new Error('asset catalog contains no vehicle instances');
-  }
-  const _vehicleSeedInstance = ASSET_VEHICLE_INSTANCES[0];
+  const _vehicleSeedInstance = VEHICLE_INSTANCE
+    ?? (ASSET_VEHICLE_INSTANCES.length > 0 ? ASSET_VEHICLE_INSTANCES[0] : {});
+  const vehicleId = typeof VEHICLE_ID === 'string' && VEHICLE_ID.trim()
+    ? VEHICLE_ID.trim()
+    : (typeof _vehicleSeedInstance.id === 'string' && _vehicleSeedInstance.id.trim()
+      ? _vehicleSeedInstance.id.trim()
+      : 'vehicle-01');
   const VEHICLE_MODEL = {
     url: VEHICLE_DEFINITION.url,
     lat: _vehicleSeedInstance.lat,
@@ -58,7 +74,8 @@ export function createTerrainVehicleRuntime({
   );
   const VEHICLE_TERRAIN_LIFT_M = VEHICLE_MODEL.altOffsetM + VEHICLE_TIRE_RADIUS_M;
   const vehicleGroup = new THREE.Group();
-  vehicleGroup.name = 'patria-amv';
+  vehicleGroup.name = vehicleId;
+  vehicleGroup.userData.vehicleId = vehicleId;
   terrainRoot.add(vehicleGroup);
   const vehicleMarkerLayer = new THREE.Group();
   vehicleMarkerLayer.name = 'vehicle-markers';
@@ -113,7 +130,8 @@ export function createTerrainVehicleRuntime({
   }
   const vehicleMarker = (function createVehicleMarker() {
     const marker = new THREE.Group();
-    marker.name = 'vehicle-marker-amv';
+    marker.name = `vehicle-marker-${vehicleId}`;
+    marker.userData.vehicleId = vehicleId;
     const line = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([
         new THREE.Vector3(0, 0, 0),
@@ -151,7 +169,7 @@ export function createTerrainVehicleRuntime({
     );
     dot.position.z = VEHICLE_MARKER_HEIGHT;
     dot.renderOrder = 1004;
-    const label = createVehicleLabelSprite('AMV', vehicleMarkerColor);
+    const label = createVehicleLabelSprite(vehicleId.slice(0, 8).toUpperCase(), vehicleMarkerColor);
     label.position.set(0, 0, VEHICLE_MARKER_HEIGHT + 900);
     label.renderOrder = 1005;
     marker.add(line, halo, dot, label);
@@ -231,6 +249,8 @@ export function createTerrainVehicleRuntime({
   let vehicleGroundZTarget = null;
   let vehicleVerticalVelocity = 0;
   let vehicleHeadingRad = THREE.MathUtils.degToRad(VEHICLE_MODEL.headingDeg);
+  let authoritativePose = null;
+  let animatedDistanceM = null;
   let vehicleBodyLengthM = VEHICLE_MODEL.realLengthM;
   let vehicleBodyWidthM = Math.max(2, VEHICLE_MODEL.realLengthM * 0.35);
   let vehicleLastContactDepth = -1;
@@ -238,6 +258,7 @@ export function createTerrainVehicleRuntime({
   const vehicleUpRaycaster = new THREE.Raycaster();
   const vehicleUpDirection = up.clone().normalize();
   let vehicleMeshes = [];
+  let vehicleWheelRig = null;
   let vehicleHeadlightSpots = [];
   const VEHICLE_DRIVE_SPEED = paramNumber('vehicleDriveSpeed', 24);
   const VEHICLE_ACCEL = paramNumber('vehicleAccel', 24);      // m/s² throttle
@@ -336,7 +357,7 @@ export function createTerrainVehicleRuntime({
   }
   
   function vehicleLocalToLatLon(x, y) {
-    return terrainVehicleLocalToLatLon(x, y, anchorLat, anchorLon);
+    return coordinates ? coordinates.toGeographic(x, y) : terrainVehicleLocalToLatLon(x, y, anchorLat, anchorLon);
   }
   
   function getVehicleStateSnapshot() {
@@ -346,6 +367,7 @@ export function createTerrainVehicleRuntime({
       headingRad: vehicleHeadingRad,
       anchorLat,
       anchorLon,
+      coordinates,
     });
   }
   
@@ -513,6 +535,7 @@ export function createTerrainVehicleRuntime({
   }
   
   function updateVehicleSuspension(dt) {
+    if (authoritativePose) return;
     if (!vehicleLoaded || !Number.isFinite(vehicleGroundZTarget)) return;
     const suspension = stepSuspension({
       dt, position: vehicleGroup.position.z, target: vehicleGroundZTarget,
@@ -529,6 +552,7 @@ export function createTerrainVehicleRuntime({
   }
   
   function createVehicleSaveSnapshot(options = {}) {
+    if (authoritativePose) return null; // Server-owned entities never PATCH a viewer pose.
     const { snapToGround = false, bypassSnapThrottle = false } = options;
     if (snapToGround && vehicleLoaded) {
       vehicleSnapPending = true;
@@ -547,6 +571,9 @@ export function createTerrainVehicleRuntime({
   
   const vehiclePersistence = createVehiclePersistenceRuntime({
     endpoint: VEHICLE_STATE_ENDPOINT,
+    method: VEHICLE_PERSISTENCE_METHOD,
+    createRequestBody: CREATE_VEHICLE_PERSISTENCE_BODY
+      ?? ((state, reason) => ({ ...state, reason })),
     timeoutMs: VEHICLE_SAVE_FETCH_TIMEOUT_MS,
     failureCooldownMs: VEHICLE_SAVE_FAILURE_COOLDOWN_MS,
     createSnapshot: createVehicleSaveSnapshot,
@@ -556,7 +583,7 @@ export function createTerrainVehicleRuntime({
   const throttledVehicleSave = vehiclePersistence.throttledSave;
   
   function loadVehicleState() {
-    const state = ASSET_VEHICLE_INSTANCES.length > 0 ? ASSET_VEHICLE_INSTANCES[0] : null;
+    const state = _vehicleSeedInstance?.id ? _vehicleSeedInstance : null;
     if (state == null) {
       bootLog('vehicle.state.load.empty');
       return null;
@@ -571,11 +598,14 @@ export function createTerrainVehicleRuntime({
   }
   
   function loadVehicleModel() {
-    vehicleLoader.load(
-      VEHICLE_MODEL.url,
-      gltf => {
+    const installModel = gltf => {
         const model = gltf.scene;
-        model.rotation.x = Math.PI * 0.5; // Y-up → Z-up
+        const modelRotation = VEHICLE_DEFINITION.modelRotationDeg;
+        if (Array.isArray(modelRotation) && modelRotation.length === 3) {
+          model.rotation.set(...modelRotation.map(THREE.MathUtils.degToRad));
+        } else {
+          model.rotation.x = Math.PI * 0.5; // Y-up → Z-up
+        }
         // Keep original PBR materials for proper lighting
         model.traverse(obj => {
           if (obj.isMesh) {
@@ -646,6 +676,8 @@ export function createTerrainVehicleRuntime({
         // Collect vehicle meshes for upward raycast collision
         vehicleMeshes = [];
         model.traverse(obj => { if (obj.isMesh) vehicleMeshes.push(obj); });
+        const vehicleParts = discoverVehicleParts(model, VEHICLE_DEFINITION);
+        vehicleWheelRig = createVehicleWheelRig(vehicleParts);
         const savedState = vehicleSavedStatePending;
         const startLat = Number.isFinite(savedState?.lat) ? savedState.lat : VEHICLE_MODEL.lat;
         const startLon = Number.isFinite(savedState?.lon) ? savedState.lon : VEHICLE_MODEL.lon;
@@ -653,8 +685,9 @@ export function createTerrainVehicleRuntime({
           ? savedState.headingDeg
           : VEHICLE_MODEL.headingDeg;
         const startZ = Number.isFinite(savedState?.z) ? savedState.z : (VEHICLE_MODEL.z ?? 0);
-        const local = vehicleLatLonToLocal(startLat, startLon, anchorLat, anchorLon);
-        vehicleHeadingRad = THREE.MathUtils.degToRad(startHeadingDeg);
+        syncTerrainFrame();
+        const local = coordinates ? coordinates.toLocal(startLat, startLon) : vehicleLatLonToLocal(startLat, startLon, anchorLat, anchorLon);
+        vehicleHeadingRad = coordinates ? coordinates.toGridHeading(THREE.MathUtils.degToRad(startHeadingDeg), startLon) : THREE.MathUtils.degToRad(startHeadingDeg);
         vehicleGroundNormal.copy(up);
         updateVehicleOrientationTargetFromGround();
         vehicleGroup.position.set(local.x, local.y, startZ);
@@ -674,6 +707,7 @@ export function createTerrainVehicleRuntime({
         vehicleGroup.visible = false;
         vehicleMarker.position.set(local.x, local.y, VEHICLE_MARKER_BASE_LIFT);
         bootLog('vehicle.load.success', {
+          id: vehicleId,
           url: VEHICLE_MODEL.url,
           modelLength: modelLength.toFixed(2),
           scale: vehicleScale.toFixed(4),
@@ -684,14 +718,57 @@ export function createTerrainVehicleRuntime({
           startHeadingDeg: Number(startHeadingDeg.toFixed(3)),
           startZ: Number(startZ.toFixed(3)),
           restoreDepthTarget: vehicleRestoreDepthTarget,
+          wheelRig: summarizeVehicleWheelRig(vehicleWheelRig),
+          missingParts: vehicleParts.missing,
         });
-      },
-      undefined,
-      error => {
+    };
+    const onError = error => {
         vehicleConsoleWarn('load failed:', error);
         bootLog('vehicle.load.error', { message: error?.message ?? String(error) });
+    };
+    if (VEHICLE_DEFINITION.procedural === 'arctic-snowcat') {
+      try {
+        installModel({ scene: createArcticSnowcat() });
+      } catch (error) {
+        onError(error);
       }
-    );
+      return;
+    }
+    vehicleLoader.load(VEHICLE_MODEL.url, installModel, undefined, onError);
+  }
+
+  function updateVehicleAnimation(dt) {
+    if (authoritativePose) return; // Wheel motion comes from authoritative travelled distance.
+    if (!Number.isFinite(dt) || dt <= 0) return;
+    spinVehicleWheelRig(vehicleWheelRig, vehicleSpeed * dt, VEHICLE_TIRE_RADIUS_M);
+  }
+
+  const syncTerrainFrame = trackVehicleTerrainFrame(coordinates, vehicleGroup, vehicleMarker);
+
+  function applyAuthoritativeState(state) {
+    if (authoritativePose && state.revision < authoritativePose.revision) return;
+    authoritativePose = state;
+    if (!vehicleLoaded) return;
+    syncTerrainFrame();
+    const local = coordinates ? coordinates.toLocal(state.lat, state.lon) : vehicleLatLonToLocal(state.lat, state.lon, anchorLat, anchorLon);
+    vehicleGroup.position.set(local.x, local.y, state.position.z + VEHICLE_TERRAIN_LIFT_M);
+    vehicleHeadingRad = coordinates ? coordinates.toGridHeading(state.headingRad, state.lon) : state.headingRad;
+    vehicleSpeed = state.speedMps;
+    const normal = state.groundNormal ?? { x: 0, y: 0, z: 1 };
+    const projectedNormal = coordinates ? coordinates.toGridNormal(normal, state.lon) : normal;
+    vehicleGroundNormal.set(projectedNormal.x, projectedNormal.y, projectedNormal.z).normalize();
+    updateVehicleOrientationTargetFromGround();
+    vehicleGroup.quaternion.copy(vehicleOrientationTargetQuat);
+    vehicleGroup.visible = true;
+    vehicleMarker.position.set(local.x, local.y, state.position.z + VEHICLE_MARKER_BASE_LIFT);
+    vehicleGroup.userData.entityId = state.id;
+    vehicleGroup.userData.vehicleId = state.id;
+    vehicleMarker.userData.vehicleId = state.id;
+    if (animatedDistanceM !== null) spinVehicleWheelRig(vehicleWheelRig, (state.signedDistanceM ?? state.distanceM) - animatedDistanceM, VEHICLE_TIRE_RADIUS_M);
+    animatedDistanceM = state.signedDistanceM ?? state.distanceM;
+    vehicleAwaitingInitialSnap = false;
+    updateAuthoritativeGroundContact();
+    requestRender();
   }
   
   const _vehicleSunLocal = new THREE.Vector3();
@@ -862,7 +939,41 @@ export function createTerrainVehicleRuntime({
     vehicleShadowReceiverLayer.visible = true;
   }
   
+  // Ground vehicle presentation rests on the currently rendered LOD surface.
+  // This never changes the server elevation, route, collision checks or saved pose.
+  let renderedContact = null;
+  function updateAuthoritativeGroundContact() {
+    if (!vehicleLoaded || !authoritativePose) return;
+    const { x, y } = vehicleGroup.position;
+    if (!renderedContact || vehicleSnapPending || Math.hypot(x-renderedContact.x,y-renderedContact.y) >= .2) {
+      const meshes = collectTerrainMeshes().filter(mesh => mesh.visible &&
+        terrainBboxIntersectsCircle(mesh.userData.bbox, x, y, 0));
+      const { hit, tileId } = sampleBestVehicleTerrainHit(x, y, meshes);
+      if (!hit) { renderedContact = null; return; }
+      const point = terrainRoot.worldToLocal(hit.point.clone());
+      renderedContact = { x, y, z: point.z, tileId };
+      vehicleNormalMatrix.getNormalMatrix(hit.object.matrixWorld);
+      vehicleProbeNormalWorld.copy(hit.face.normal).applyNormalMatrix(vehicleNormalMatrix).normalize();
+      if (vehicleProbeNormalWorld.dot(up) < 0) vehicleProbeNormalWorld.multiplyScalar(-1);
+      terrainDirectionFromWorld(vehicleProbeNormalWorld, vehicleGroundNormal);
+      renderedContact.normal = vehicleGroundNormal.clone();
+      vehicleSnapPending = false;
+    }
+    if (!renderedContact) return;
+    vehicleGroup.position.z = renderedContact.z + VEHICLE_TERRAIN_LIFT_M;
+    vehicleMarker.position.z = renderedContact.z + VEHICLE_MARKER_BASE_LIFT;
+    vehicleGroundNormal.copy(renderedContact.normal);
+    updateVehicleOrientationTargetFromGround();
+    vehicleGroup.quaternion.copy(vehicleOrientationTargetQuat);
+    vehicleGroup.userData.groundContact = {
+      tileId: renderedContact.tileId,
+      authoritativeElevationM: authoritativePose.position.z,
+      renderedElevationM: renderedContact.z,
+    };
+  }
+
   function snapVehicleToTerrain(options = {}) {
+    if (authoritativePose) { updateAuthoritativeGroundContact(); return; }
     const { forceImmediate = false, bypassThrottle = false } = options;
     if (!vehicleLoaded) return;
     const now = performance.now();
@@ -1074,6 +1185,7 @@ export function createTerrainVehicleRuntime({
   }
   
   const audioLoader = new THREE.AudioLoader();
+  let startAudioHandler = null;
   audioLoader.load('/audio/diesel_idle.mp3', buffer => {
     dieselSound.setBuffer(buffer);
     const startAudio = () => {
@@ -1082,7 +1194,9 @@ export function createTerrainVehicleRuntime({
       }
       windowImpl.removeEventListener('click', startAudio);
       windowImpl.removeEventListener('keydown', startAudio);
+      startAudioHandler = null;
     };
+    startAudioHandler = startAudio;
     windowImpl.addEventListener('click', startAudio);
     windowImpl.addEventListener('keydown', startAudio);
     bootLog('vehicle.audio.loaded', { duration: buffer.duration.toFixed(1) });
@@ -1090,8 +1204,25 @@ export function createTerrainVehicleRuntime({
     console.warn('[VEHICLE] audio load failed:', error);
   });
   // ── end Patria AMV ──────────────────────────────────────────────────────
+
+  function dispose() {
+    if (startAudioHandler != null) {
+      windowImpl.removeEventListener('click', startAudioHandler);
+      windowImpl.removeEventListener('keydown', startAudioHandler);
+      startAudioHandler = null;
+    }
+    if (dieselSound.isPlaying) dieselSound.stop();
+    clearVehicleShadowReceivers();
+    terrainRoot.remove(vehicleGroup);
+    terrainRoot.remove(vehicleMarkerLayer);
+    camera.remove(audioListener);
+  }
   
   const runtime = {
+    id: vehicleId,
+    vehicleType: 'ground',
+    definition: VEHICLE_DEFINITION,
+    instance: _vehicleSeedInstance,
     vehicleGroup, vehicleMarkerLayer, vehicleMarker, dieselSound,
     VEHICLE_MARKER_MAP_SCALE, VEHICLE_DRIVE_SPEED, VEHICLE_ACCEL,
     VEHICLE_BRAKE, VEHICLE_STEER_SPEED, VEHICLE_CAMERA_ORBIT_SENS,
@@ -1102,19 +1233,25 @@ export function createTerrainVehicleRuntime({
     requestVehicleTerrainResnap, vehicleNearTileBbox, snapVehicleToTerrain,
     syncVehicleSunLight, syncVehicleShadowReceivers, updateVehicleShadowSystem,
     updateVehicleSuspension, updateVehicleFollowCamera, updateDieselVolume,
+    updateVehicleAnimation,
+    applyAuthoritativeState,
+    syncTerrainFrame,
     setVehicleControlActive, tryEnterVehicleControlFromPointer,
+    dispose,
   };
   Object.defineProperties(runtime, {
+    serverAuthoritative: { get: () => authoritativePose !== null },
     vehicleControlActive: { get: () => vehicleControlActive },
     vehicleHeadingRad: { get: () => vehicleHeadingRad, set: value => { vehicleHeadingRad = value; } },
     vehicleSpeed: { get: () => vehicleSpeed, set: value => { vehicleSpeed = value; } },
     vehicleCameraOrbitYaw: { get: () => vehicleCameraOrbitYaw, set: value => { vehicleCameraOrbitYaw = value; } },
     vehicleCameraOrbitPitch: { get: () => vehicleCameraOrbitPitch, set: value => { vehicleCameraOrbitPitch = value; } },
     vehicleLoaded: { get: () => vehicleLoaded },
-    vehicleSnapPending: { get: () => vehicleSnapPending },
+    vehicleSnapPending: { get: () => vehicleSnapPending, set: value => { vehicleSnapPending = Boolean(value); } },
     vehicleLastContactDepth: { get: () => vehicleLastContactDepth },
     vehicleGroundNormal: { get: () => vehicleGroundNormal },
     vehicleHeadlightSpots: { get: () => vehicleHeadlightSpots },
+    vehicleMeshes: { get: () => vehicleMeshes },
   });
   return runtime;
 }

@@ -1,0 +1,85 @@
+{
+  "ok": true,
+  "verdict": "pass",
+  "confidence": 0.86,
+  "estimatedFidelity": 0.86,
+  "targetThreshold": 0.7,
+  "materialId": "glass",
+  "sourceImage": "asset-sources/greenland-childcare/material-zones/glass.png",
+  "outDir": "asset-sources/greenland-childcare/pbr/glass",
+  "palette": [
+    "#487087",
+    "#D2B9A5",
+    "#3D4749",
+    "#171A1D",
+    "#809B9D"
+  ],
+  "maps": {
+    "albedo": {
+      "path": "asset-sources/greenland-childcare/pbr/glass/glass_albedo.png",
+      "url": "glass_albedo.png",
+      "channel": "albedo",
+      "source": "reference-pixel-extraction"
+    },
+    "roughness": {
+      "path": "asset-sources/greenland-childcare/pbr/glass/glass_roughness.png",
+      "url": "glass_roughness.png",
+      "channel": "roughness",
+      "source": "reference-pixel-extraction"
+    },
+    "height": {
+      "path": "asset-sources/greenland-childcare/pbr/glass/glass_height.png",
+      "url": "glass_height.png",
+      "channel": "height",
+      "source": "reference-pixel-extraction"
+    },
+    "normal": {
+      "path": "asset-sources/greenland-childcare/pbr/glass/glass_normal.png",
+      "url": "glass_normal.png",
+      "channel": "normal",
+      "source": "reference-pixel-extraction"
+    },
+    "ao": {
+      "path": "asset-sources/greenland-childcare/pbr/glass/glass_ao.png",
+      "url": "glass_ao.png",
+      "channel": "ao",
+      "source": "reference-pixel-extraction"
+    }
+  },
+  "diagnostics": {
+    "sourceWidth": 134,
+    "sourceHeight": 331,
+    "mapSize": 1024,
+    "cropBBoxPixels": {
+      "x": 0,
+      "y": 5,
+      "width": 134,
+      "height": 326
+    },
+    "mask": {
+      "backgroundColor": "#6A6F73",
+      "backgroundNoise": 112.583,
+      "transparentPixelFraction": 0.0,
+      "foregroundCoverage": 0.5042
+    },
+    "mapStats": {
+      "valueRange": 0.7163,
+      "heightP90Gradient": 0.06756,
+      "roughnessBase": 0.71,
+      "roughnessVariation": 0.14,
+      "normalStrength": 0.235,
+      "blurRadius": 21
+    },
+    "palette": [
+      "#487087",
+      "#D2B9A5",
+      "#3D4749",
+      "#171A1D",
+      "#809B9D"
+    ]
+  },
+  "warnings": [
+    "single-image inverse rendering cannot prove true physical PBR; confidence is capped"
+  ],
+  "limitation": "single-image PBR extraction is an estimate; 70%+ extraction confidence still needs render screenshot review"
+}

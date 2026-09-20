@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import { createTerrainVehicleCoordinates, trackVehicleTerrainFrame } from '../terrain-vehicle-coordinates.js';
+const state = { frameOffsetReady: true, originX:-335838.2640655145, originY:-2826817.4713501674, frameOffsetX:-2600.0000000000086,frameOffsetY:-3600.000000000115 };
+const c=createTerrainVehicleCoordinates(()=>state,64.1835,-51.7216);
+const p=c.toLocal(64.18376246366682,-51.70145336313217);
+assert.ok(Math.abs(p.x-1473.2577188225)<1e-6);
+assert.ok(Math.abs(p.y+345.3166332883)<1e-6);
+const ll=c.toGeographic(p.x,p.y);
+assert.ok(Math.abs(ll.lat-64.18376246366682)<1e-10);
+assert.ok(Math.abs(ll.lon+51.70145336313217)<1e-10);
+const group={position:{...p,z:4.924}}, marker={position:{...p,z:9.239}};
+const sync=trackVehicleTerrainFrame(c,group,marker);
+state.frameOffsetX+=123;state.originY+=456;sync();sync();
+assert.deepEqual(c.toGeographic(group.position.x,group.position.y),ll);
+assert.equal(group.position.z,4.924);assert.equal(marker.position.x,group.position.x);
+assert.ok(Math.abs(c.toTrueHeading(c.toGridHeading(1,ll.lon),ll.lon)-1)<1e-12);
+console.log('Coordinate regression: correct EPSG tile position, map-click round trip, frame restoration, heading round trip passed');

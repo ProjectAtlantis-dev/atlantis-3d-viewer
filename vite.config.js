@@ -50,6 +50,12 @@ export default defineConfig({
       input: {
         main: path.resolve(__dirname, 'index.html'),
         coverage: path.resolve(__dirname, 'coverage.html'),
+        buildingPreview: path.resolve(__dirname, 'building-preview.html'),
+        buildingSculptReview: path.resolve(__dirname, 'building-sculpt-review.html'),
+        infrastructurePreview: path.resolve(__dirname, 'infrastructure-preview.html'),
+        assetReviewGallery: path.resolve(__dirname, 'asset-review-gallery.html'),
+        vehicleControlReview: path.resolve(__dirname, 'vehicle-control-review.html'),
+        playerControlReview: path.resolve(__dirname, 'player-control-review.html'),
       },
     },
   },

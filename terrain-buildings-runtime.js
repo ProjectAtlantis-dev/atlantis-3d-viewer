@@ -2,13 +2,17 @@ import * as THREE from 'three';
 
 import { createTerrainVectorLayerRuntime } from './terrain-vector-layer-runtime.js';
 import { decodeTerrainBinaryPayload } from './terrain-binary-payload.js';
+import { buildingAppearance, classifyBuilding } from './buildings/building-archetypes.js';
+import {createAuthoredBuildingInventory} from './buildings/terrain-authored-models.js';
 
-// Grey extruded buildings from Asiaq Teknisk Grundkort footprints. The MCP
+// Type-aware buildings from Asiaq Teknisk Grundkort footprints. The MCP
 // terrain server reads its catalog through /api/buildings so terrain
 // responses never wait on settlement work. Rings arrive origin-relative
 // (the same ox/oy convention as /api/tiles) with per-vertex surveyed roof elevations; each
 // building is extruded from its ingest-sampled ground up to the real roof
-// outline. The scene is unlit, so wall shading is baked into vertex colors.
+// outline. Exact type/use selects a stable model identity and palette while
+// each asset ID selects a deterministic color variant. The scene is unlit, so
+// wall shading is baked into vertex colors.
 
 const WALL_BASE_SINK_M = 1.5;      // bury the base so slopes don't leave gaps
 const LIGHT_DIR = { x: 0.5, y: -0.85 }; // grid-space sun for wall shading
@@ -63,23 +67,6 @@ function shadeForEdge(dx, dy) {
   return 0.55 + 0.17 * dot;
 }
 
-function normalizedBuildingColor(building) {
-  if (!Array.isArray(building.color) || building.color.length < 3) {
-    const fallback = roofShade(building.id ?? '');
-    return [fallback, fallback, fallback];
-  }
-  return building.color.slice(0, 3).map(channel =>
-    Math.max(0, Math.min(1, Number(channel) / 255)));
-}
-
-function roofShade(buildingId) {
-  let hash = 0;
-  for (let index = 0; index < buildingId.length; index++) {
-    hash = (hash * 31 + buildingId.charCodeAt(index)) | 0;
-  }
-  return 0.72 + ((hash >>> 8) % 100) / 100 * 0.08;
-}
-
 export function buildBuildingsGeometry(buildings, {
   offsetX = 0, offsetY = 0, exaggeration = 1, onError = () => {},
 } = {}) {
@@ -90,6 +77,7 @@ export function buildBuildingsGeometry(buildings, {
   // changes later can be rewritten in place instead of re-triangulating the
   // whole settlement. Colour is presentation; it must not invalidate geometry.
   const shades = [];
+  const colorRoles = [];
   const ranges = [];
 
   for (const building of buildings) {
@@ -124,7 +112,7 @@ export function buildBuildingsGeometry(buildings, {
     }
 
     const baseZ = (building.groundZ - WALL_BASE_SINK_M) * exaggeration;
-    const roofColor = normalizedBuildingColor(building);
+    const appearance = buildingAppearance(building);
 
     // Roof cap: triangulate the footprint, lift each vertex to its own roof Z.
     const contour = xs.map((x, index) => new THREE.Vector2(x, ys[index]));
@@ -139,8 +127,9 @@ export function buildBuildingsGeometry(buildings, {
     const roofStart = buildingStart;
     for (let index = 0; index < xs.length; index++) {
       positions.push(xs[index], ys[index], zs[index]);
-      colors.push(...roofColor);
+      colors.push(...appearance.roofColor);
       shades.push(1);
+      colorRoles.push(0);
     }
     for (const [a, b, c] of triangles) {
       indices.push(roofStart + a, roofStart + b, roofStart + c);
@@ -163,10 +152,12 @@ export function buildBuildingsGeometry(buildings, {
         xs[next], ys[next], zs[next],
         xs[index], ys[index], zs[index],
       );
-      const wallColor = roofColor.map(channel => Math.max(0, Math.min(1, channel * shade)));
+      const wallColor = appearance.wallColor.map(channel =>
+        Math.max(0, Math.min(1, channel * shade)));
       for (let corner = 0; corner < 4; corner++) {
         colors.push(...wallColor);
         shades.push(shade);
+        colorRoles.push(1);
       }
       indices.push(wallStart, wallStart + 1, wallStart + 2, wallStart, wallStart + 2, wallStart + 3);
     }
@@ -183,6 +174,7 @@ export function buildBuildingsGeometry(buildings, {
   geometry.setIndex(indices);
   geometry.userData.buildingRanges = ranges;
   geometry.userData.buildingShades = new Float32Array(shades);
+  geometry.userData.buildingColorRoles = new Uint8Array(colorRoles);
   // The aerial-perspective passes (NormalPass / MRT normalView) relight the
   // scene from the normal buffer; geometry without normals renders black.
   geometry.computeVertexNormals();
@@ -202,8 +194,9 @@ export function buildBuildingsGeometry(buildings, {
 export function applyBuildingColors(geometry, buildings) {
   const ranges = geometry?.userData?.buildingRanges;
   const shades = geometry?.userData?.buildingShades;
+  const colorRoles = geometry?.userData?.buildingColorRoles;
   const attribute = geometry?.getAttribute?.('color');
-  if (!ranges || !shades || !attribute) return false;
+  if (!ranges || !shades || !colorRoles || !attribute) return false;
 
   const byId = new Map();
   for (const building of buildings) byId.set(building.id, building);
@@ -212,15 +205,18 @@ export function applyBuildingColors(geometry, buildings) {
   for (const { id, start, count } of ranges) {
     const building = byId.get(id);
     if (!building) continue;
-    const roofColor = normalizedBuildingColor(building);
+    const appearance = buildingAppearance(building);
     for (let vertex = start; vertex < start + count; vertex++) {
       const shade = shades[vertex];
+      const baseColor = colorRoles[vertex] === 0
+        ? appearance.roofColor
+        : appearance.wallColor;
       for (let channel = 0; channel < 3; channel++) {
         // The attribute is float32, so the stored value is rounded on write.
         // Comparing against the unrounded double would report a change every
         // time and re-upload the buffer on every poll.
         const value = Math.fround(
-          Math.max(0, Math.min(1, roofColor[channel] * shade)),
+          Math.max(0, Math.min(1, baseColor[channel] * shade)),
         );
         const index = vertex * 3 + channel;
         if (array[index] !== value) {
@@ -235,7 +231,8 @@ export function applyBuildingColors(geometry, buildings) {
 }
 
 export function createTerrainBuildingsRuntime({
-  terrainRoot, pipelineState, exaggeration = 1, bootLog = () => {},
+  terrainRoot, pipelineState, modelCatalog = null,
+  exaggeration = 1, bootLog = () => {},
   onMutated, requestRender, fetchImpl,
   readCameraPose = () => [
     pipelineState.cameraStereoX ?? 0,
@@ -243,6 +240,14 @@ export function createTerrainBuildingsRuntime({
   ],
   scheduleApply = createStableApplyScheduler({ readPose: readCameraPose }),
 }) {
+  const inventory=createAuthoredBuildingInventory({onError:error=>bootLog('buildings.authored.error',{message:error.message},'warn')});
+  let presentation={detailed:0,surveyed:0,unresolved:[],modelCounts:{}};
+  function buildObject(items){
+    const root=inventory.buildSettlement(items,exaggeration);
+    presentation=root.userData.buildingPresentation;
+    bootLog('buildings.authored.applied',presentation);
+    return root;
+  }
   const layer = createTerrainVectorLayerRuntime({
     terrainRoot, pipelineState,
     endpoint: '/api/buildings', itemsKey: 'buildings', logLabel: 'Buildings',
@@ -250,28 +255,21 @@ export function createTerrainBuildingsRuntime({
     refetchDistanceM: BUILDING_REFETCH_DISTANCE_M,
     decodeResponse: async response => decodeTerrainBinaryPayload(await response.arrayBuffer()),
     scheduleApply,
-    // Identity only — colour is applied through updateColors below.
-    buildKeyForItem: item => item.id,
-    updateColors: applyBuildingColors,
-    buildGeometry: (items, { offsetX, offsetY }) =>
-      buildBuildingsGeometry(items, {
-        offsetX, offsetY, exaggeration,
-        onError: (error, building) => bootLog('buildings.geometry.error', {
-          buildingId: building?.id ?? null,
-          message: error?.message ?? String(error),
-        }, 'warn'),
-      }),
+    buildKeyForItem: item => `${item.id}:${classifyBuilding(item).modelId}:${item.groundZ}:${JSON.stringify(Array.from(item.ringXYZ??item.ring??[]))}`,
+    buildObject,disposeObject:inventory.disposeSettlement,
     bootLog, onMutated, requestRender,
     ...(fetchImpl == null ? {} : { fetchImpl }),
   });
   return {
-    start: layer.start,
+    async start(){await inventory.preload();return layer.start();},
     stop: layer.stop,
     reconcile: layer.reconcile,
     refresh: layer.refresh,
     setVisible: layer.setVisible,
     getVisible: layer.getVisible,
     getMesh: layer.getMesh,
+    getModelCatalog: () => modelCatalog,
     getTransportStatus: layer.getTransportStatus,
+    getPresentationStatus:()=>presentation,
   };
 }

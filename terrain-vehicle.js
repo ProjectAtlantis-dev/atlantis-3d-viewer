@@ -45,9 +45,10 @@ export function vehicleLatLonToLocal(lat, lon, anchorLat, anchorLon) {
   return { x: local.eastM, y: local.northM };
 }
 
-export function vehicleStateSnapshot({ loaded, position, headingRad, anchorLat, anchorLon }) {
+export function vehicleStateSnapshot({ loaded, position, headingRad, anchorLat, anchorLon, coordinates }) {
   if (!loaded) return null;
-  const latLon = vehicleLocalToLatLon(position.x, position.y, anchorLat, anchorLon);
+  const latLon = coordinates ? coordinates.toGeographic(position.x, position.y) : vehicleLocalToLatLon(position.x, position.y, anchorLat, anchorLon);
+  if (coordinates) headingRad = coordinates.toTrueHeading(headingRad, latLon.lon);
   const headingDeg = ((headingRad * 180 / Math.PI) % 360 + 360) % 360;
   return {
     lat: Number(latLon.lat.toFixed(8)),
@@ -80,6 +81,8 @@ export function normalizeSavedVehicleState(state) {
 
 export function createVehiclePersistenceRuntime({
   endpoint,
+  method = 'POST',
+  createRequestBody = (state, reason) => ({ ...state, reason }),
   timeoutMs,
   failureCooldownMs,
   throttleMs = 5000,
@@ -110,9 +113,9 @@ export function createVehiclePersistenceRuntime({
         ? setTimeoutImpl(() => controller.abort(), timeoutMs)
         : null;
       const response = await fetchImpl(endpoint, {
-        method: 'POST',
+        method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...state, reason }),
+        body: JSON.stringify(createRequestBody(state, reason)),
         signal: controller?.signal,
       }).finally(() => {
         if (timeoutHandle != null) clearTimeoutImpl(timeoutHandle);

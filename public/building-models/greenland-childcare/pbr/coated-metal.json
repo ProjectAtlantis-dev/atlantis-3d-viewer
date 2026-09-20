@@ -1,0 +1,85 @@
+{
+  "ok": true,
+  "verdict": "pass",
+  "confidence": 0.86,
+  "estimatedFidelity": 0.86,
+  "targetThreshold": 0.7,
+  "materialId": "coated-metal",
+  "sourceImage": "asset-sources/greenland-childcare/material-zones/coated-metal.png",
+  "outDir": "asset-sources/greenland-childcare/pbr/coated-metal",
+  "palette": [
+    "#5A6A77",
+    "#CED2D8",
+    "#1B1E22",
+    "#050609",
+    "#354047"
+  ],
+  "maps": {
+    "albedo": {
+      "path": "asset-sources/greenland-childcare/pbr/coated-metal/coated-metal_albedo.png",
+      "url": "coated-metal_albedo.png",
+      "channel": "albedo",
+      "source": "reference-pixel-extraction"
+    },
+    "roughness": {
+      "path": "asset-sources/greenland-childcare/pbr/coated-metal/coated-metal_roughness.png",
+      "url": "coated-metal_roughness.png",
+      "channel": "roughness",
+      "source": "reference-pixel-extraction"
+    },
+    "height": {
+      "path": "asset-sources/greenland-childcare/pbr/coated-metal/coated-metal_height.png",
+      "url": "coated-metal_height.png",
+      "channel": "height",
+      "source": "reference-pixel-extraction"
+    },
+    "normal": {
+      "path": "asset-sources/greenland-childcare/pbr/coated-metal/coated-metal_normal.png",
+      "url": "coated-metal_normal.png",
+      "channel": "normal",
+      "source": "reference-pixel-extraction"
+    },
+    "ao": {
+      "path": "asset-sources/greenland-childcare/pbr/coated-metal/coated-metal_ao.png",
+      "url": "coated-metal_ao.png",
+      "channel": "ao",
+      "source": "reference-pixel-extraction"
+    }
+  },
+  "diagnostics": {
+    "sourceWidth": 230,
+    "sourceHeight": 187,
+    "mapSize": 1024,
+    "cropBBoxPixels": {
+      "x": 0,
+      "y": 0,
+      "width": 230,
+      "height": 187
+    },
+    "mask": {
+      "backgroundColor": "#607178",
+      "backgroundNoise": 50.458,
+      "transparentPixelFraction": 0.0,
+      "foregroundCoverage": 0.3371
+    },
+    "mapStats": {
+      "valueRange": 0.8928,
+      "heightP90Gradient": 0.07782,
+      "roughnessBase": 0.694,
+      "roughnessVariation": 0.142,
+      "normalStrength": 0.247,
+      "blurRadius": 21
+    },
+    "palette": [
+      "#5A6A77",
+      "#CED2D8",
+      "#1B1E22",
+      "#050609",
+      "#354047"
+    ]
+  },
+  "warnings": [
+    "single-image inverse rendering cannot prove true physical PBR; confidence is capped"
+  ],
+  "limitation": "single-image PBR extraction is an estimate; 70%+ extraction confidence still needs render screenshot review"
+}

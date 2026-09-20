@@ -1,0 +1,85 @@
+{
+  "ok": true,
+  "verdict": "pass",
+  "confidence": 0.86,
+  "estimatedFidelity": 0.86,
+  "targetThreshold": 0.7,
+  "materialId": "deck",
+  "sourceImage": "asset-sources/greenland-childcare/pbr-v2/deck/source-albedo.png",
+  "outDir": "asset-sources/greenland-childcare/pbr-v2/deck/maps",
+  "palette": [
+    "#766A63",
+    "#201B15",
+    "#3B332C",
+    "#584E48",
+    "#AC9A8E"
+  ],
+  "maps": {
+    "albedo": {
+      "path": "asset-sources/greenland-childcare/pbr-v2/deck/source-albedo.png",
+      "url": "/building-models/greenland-childcare/pbr-v2/deck/source-albedo.png",
+      "channel": "albedo",
+      "source": "reference-pixel-extraction"
+    },
+    "roughness": {
+      "path": "asset-sources/greenland-childcare/pbr-v2/deck/maps/deck_roughness.png",
+      "url": "/building-models/greenland-childcare/pbr-v2/deck/maps/deck_roughness.png",
+      "channel": "roughness",
+      "source": "reference-pixel-extraction"
+    },
+    "height": {
+      "path": "asset-sources/greenland-childcare/pbr-v2/deck/maps/deck_height.png",
+      "url": "/building-models/greenland-childcare/pbr-v2/deck/maps/deck_height.png",
+      "channel": "height",
+      "source": "reference-pixel-extraction"
+    },
+    "normal": {
+      "path": "asset-sources/greenland-childcare/pbr-v2/deck/maps/deck_normal.png",
+      "url": "/building-models/greenland-childcare/pbr-v2/deck/maps/deck_normal.png",
+      "channel": "normal",
+      "source": "reference-pixel-extraction"
+    },
+    "ao": {
+      "path": "asset-sources/greenland-childcare/pbr-v2/deck/maps/deck_ao.png",
+      "url": "/building-models/greenland-childcare/pbr-v2/deck/maps/deck_ao.png",
+      "channel": "ao",
+      "source": "reference-pixel-extraction"
+    }
+  },
+  "diagnostics": {
+    "sourceWidth": 1254,
+    "sourceHeight": 1254,
+    "mapSize": 1024,
+    "cropBBoxPixels": {
+      "x": 0,
+      "y": 0,
+      "width": 1254,
+      "height": 1254
+    },
+    "mask": {
+      "backgroundColor": "#ABA3A0",
+      "backgroundNoise": 42.438,
+      "transparentPixelFraction": 0.0,
+      "foregroundCoverage": 0.0809
+    },
+    "mapStats": {
+      "valueRange": 0.5455,
+      "heightP90Gradient": 0.03447,
+      "roughnessBase": 0.688,
+      "roughnessVariation": 0.052,
+      "normalStrength": 0.197,
+      "blurRadius": 21
+    },
+    "palette": [
+      "#766A63",
+      "#201B15",
+      "#3B332C",
+      "#584E48",
+      "#AC9A8E"
+    ]
+  },
+  "warnings": [
+    "single-image inverse rendering cannot prove true physical PBR; confidence is capped"
+  ],
+  "limitation": "single-image PBR extraction is an estimate; 70%+ extraction confidence still needs render screenshot review"
+}

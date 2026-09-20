@@ -13,7 +13,7 @@ const RETRY_MAX_MS = 30000;
 export function createTerrainVectorLayerRuntime({
   terrainRoot, pipelineState,
   endpoint, itemsKey, logLabel,
-  buildGeometry,
+  buildGeometry, buildObject = null, disposeObject = null,
   buildKeyForItem = item => item.id,
   // Applies presentation-only changes to an existing mesh. Without it, such a
   // change has to fall through to a full rebuild.
@@ -44,8 +44,8 @@ export function createTerrainVectorLayerRuntime({
   function disposeMesh() {
     if (!mesh) return;
     terrainRoot.remove(mesh);
-    mesh.geometry.dispose();
-    mesh.material.dispose();
+    if(disposeObject)disposeObject(mesh);
+    else {mesh.geometry.dispose();mesh.material.dispose();}
     mesh = null;
   }
 
@@ -62,10 +62,15 @@ export function createTerrainVectorLayerRuntime({
       lastBuildKey = buildKey;
       disposeMesh();
       // Built at the origin; the frame offset is applied to the mesh below.
-      const geometry = buildGeometry(items, { offsetX: 0, offsetY: 0 });
-      if (geometry) {
+      if(buildObject)mesh=buildObject(items,{offsetX:0,offsetY:0});
+      else {
+        const geometry = buildGeometry(items, { offsetX: 0, offsetY: 0 });
+        if(geometry){
         const material = new THREE.MeshBasicMaterial({ vertexColors: true });
         mesh = new THREE.Mesh(geometry, material);
+        }
+      }
+      if (mesh) {
         mesh.visible = visible;
         mesh.userData[`is${logLabel}`] = true;
         terrainRoot.add(mesh);
@@ -75,7 +80,7 @@ export function createTerrainVectorLayerRuntime({
     if (!mesh) return;
 
     // A fresh build already carries the current colours.
-    const recoloured = rebuilt ? false : Boolean(updateColors?.(mesh.geometry, items));
+    const recoloured = rebuilt ? false : Boolean(updateColors?.(mesh.geometry, items, mesh));
 
     const offsetX = pipelineState.frameOffsetX;
     const offsetY = pipelineState.frameOffsetY;

@@ -58,7 +58,7 @@ test('buildBuildingsGeometry applies frame offsets and handles CW rings', () => 
   assert.equal(Math.max(...xs), 110);
 });
 
-test('buildBuildingsGeometry uses sampled roof color and shaded wall variants', () => {
+test('buildBuildingsGeometry uses sampled roof color and family-colored walls', () => {
   const geometry = buildBuildingsGeometry([{
     ...squareBuilding,
     color: [204, 102, 51],
@@ -68,8 +68,10 @@ test('buildBuildingsGeometry uses sampled roof color and shaded wall variants', 
   assert.ok(Math.abs(colors.getX(0) - 0.8) < 1e-6);
   assert.ok(Math.abs(colors.getY(0) - 0.4) < 1e-6);
   assert.ok(Math.abs(colors.getZ(0) - 0.2) < 1e-6);
-  assert.ok(colors.getX(4) < colors.getX(0));
-  assert.ok(colors.getY(4) < colors.getY(0));
+  assert.notDeepEqual(
+    [colors.getX(4), colors.getY(4), colors.getZ(4)],
+    [colors.getX(0), colors.getY(0), colors.getZ(0)],
+  );
 });
 
 test('buildBuildingsGeometry skips degenerate rings', () => {
@@ -112,6 +114,19 @@ test('runtime keeps direct reconcile while exposing independent fetch controls',
   assert.equal(fetches, 0);
   assert.equal(typeof runtime.start, 'function');
   assert.equal(typeof runtime.refresh, 'function');
+});
+
+test('runtime retains the MCP-owned model catalog for detailed model loading', () => {
+  const modelCatalog = {
+    schemaVersion: 1,
+    models: { 'greenland-school': { glb: null } },
+  };
+  const runtime = createTerrainBuildingsRuntime({
+    terrainRoot: { add() {}, remove() {} },
+    pipelineState: { ready: false },
+    modelCatalog,
+  });
+  assert.equal(runtime.getModelCatalog(), modelCatalog);
 });
 
 test('runtime fetches buildings separately and defers their mesh application', async () => {

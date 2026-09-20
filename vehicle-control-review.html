@@ -1,0 +1,8 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Server-controlled vehicle commissioning</title>
+<style>body{margin:0;background:#172532;color:#fff;font:14px system-ui}canvas{display:block}#panel{position:absolute;top:12px;left:12px;padding:16px;background:#101b29e8;max-width:390px}button{margin:5px;padding:8px}pre{white-space:pre-wrap}</style></head>
+<body><div id="panel"><h2>Server-controlled AMV</h2>
+<p>Actual vehicle runtime and model. Bounded commissioning surface—not a full terrain or collision certification.</p>
+<button id="enter">Enter / human control</button><button id="exit">Exit / release</button>
+<p>W/S throttle · A/D steer · release keys to brake. MCP commands can drive it while human control is released.</p>
+<pre id="status">Connecting…</pre></div><script type="module" src="/vehicle-control-review.js"></script></body></html>

@@ -149,6 +149,8 @@ export function installTerrainKeyboardControls({
   onToggleMap,
   onFlyToTile = () => {},
   onToggleHeadlights,
+  onToggleAircraftEngine = () => {},
+  onCycleVehicleCamera = () => {},
   onChanged = () => {},
   doubleTapMs = 450,
   now = () => performance.now(),
@@ -194,6 +196,8 @@ export function installTerrainKeyboardControls({
       return onFlyToTile();
     }
     if (event.code === 'KeyL' && isVehicleActive()) onToggleHeadlights();
+    if (event.code === 'KeyE' && isVehicleActive()) onToggleAircraftEngine();
+    if (event.code === 'KeyV' && isVehicleActive()) onCycleVehicleCamera();
   };
   const onKeyUp = event => {
     controls.keys[event.code] = false;

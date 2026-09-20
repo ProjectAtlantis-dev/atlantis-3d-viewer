@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Project Atlantis — building inventory review</title>
+    <link rel="stylesheet" href="/building-preview.css" />
+  </head>
+  <body>
+    <main id="viewport" aria-label="3D building preview"></main>
+    <section id="panel" aria-label="Building inventory controls">
+      <div class="eyebrow">Project Atlantis · building model production</div>
+      <div id="completion" class="completion">Auditing inventory…</div>
+      <div class="row navigation">
+        <button id="previous" type="button" title="Previous building (left arrow)">‹</button>
+        <select id="building" aria-label="Building model"></select>
+        <button id="next" type="button" title="Next building (right arrow)">›</button>
+      </div>
+      <div class="row badges">
+        <span id="position" class="badge">0 / 0</span>
+        <span id="statusBadge" class="badge">loading</span>
+        <span id="authorityBadge" class="badge">local inventory</span>
+      </div>
+      <h1 id="modelId">Loading inventory…</h1>
+      <div id="source" class="source"></div>
+      <dl id="facts"></dl>
+      <div class="row tools">
+        <label>View
+          <select id="reviewAngle">
+            <option value="front-right">Front right</option>
+            <option value="front-left">Front left</option>
+            <option value="rear">Rear</option>
+            <option value="front">Front elevation</option>
+          </select>
+        </label>
+        <label>Color
+          <select id="colorVariant">
+            <option value="0">Authored</option>
+            <option value="1">Red</option>
+            <option value="2">Blue</option>
+            <option value="3">Yellow</option>
+            <option value="4">Green</option>
+            <option value="5">White</option>
+          </select>
+        </label>
+        <button id="rotate" type="button" aria-pressed="false">Auto-rotate</button>
+        <button id="resetCamera" type="button">Reset view</button>
+      </div>
+      <label class="authored-filter">
+        <input id="reviewShadows" type="checkbox" checked /> Cast shadows
+      </label>
+      <label class="authored-filter">
+        <input id="surveyBasis" type="checkbox" /> Compare dataset footprint (not authored model)
+      </label>
+      <label class="authored-filter">
+        <input id="authoredOnly" type="checkbox" /> Cycle only visible 3D (accepted + WIP)
+      </label>
+      <p id="message" role="status">Loading…</p>
+      <a id="workbench" class="workbench" hidden>Open current 3D workbench</a>
+    </section>
+    <div id="missing" hidden>
+      <strong>MODEL NOT AUTHORED</strong>
+      <span>This catalog slot has no reviewable GLB yet.</span>
+    </div>
+    <div id="hint">Drag to orbit · wheel to zoom · ←/→ cycle · R reset · WebGL</div>
+    <script type="module" src="/building-preview.js"></script>
+  </body>
+</html>

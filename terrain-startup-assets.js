@@ -42,16 +42,28 @@ export function normalizeTerrainStartupAssets(payload) {
     }
     return { ...value };
   });
+  const extensions = {};
+  for (const key of ['vehicle_definitions', 'building_definition', 'defense_definition']) {
+    if (!(key in payload)) continue;
+    const value = payload[key];
+    if (value == null || typeof value !== 'object' || Array.isArray(value)) {
+      throw new TypeError(`asset catalog ${key} must be an object`);
+    }
+    extensions[key] = { ...value };
+  }
   return {
     source: payload.source,
     schemaVersion: payload.schemaVersion,
     vehicle_definition: { ...definition },
     vehicle_instances: vehicleInstances,
+    ...(payload.simulation_snapshot ? {simulation_snapshot:payload.simulation_snapshot} : {}),
+    ...extensions,
   };
 }
 
 export async function loadTerrainStartupAssets({
   endpoint,
+  headers = {},
   timeoutMs = 1500,
   bootLog = () => {},
   fetchImpl = (...args) => fetch(...args),
@@ -68,6 +80,8 @@ export async function loadTerrainStartupAssets({
       : null;
     const response = await fetchImpl(endpoint, {
       cache: 'no-store',
+      headers,
+      redirect: 'error',
       signal: controller?.signal,
     }).finally(() => {
       if (timeoutHandle != null) clearTimeoutImpl(timeoutHandle);

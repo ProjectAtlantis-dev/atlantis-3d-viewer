@@ -26,7 +26,7 @@ export function createMissionControls({element,access,getSelectedVehicleId,isMap
   }
   const controlButtons=[];
   function render(){
-    if(mission)status.textContent=`${mission.leg??'outbound'} · ${mission.status} · ${mission.remainingM.toFixed(1)} m remaining${mission.reason?' · '+mission.reason:''}\n${mission.id}`;
+    if(mission)status.textContent=`${mission.leg??'outbound'} · ${mission.status} · ${mission.remainingM.toFixed(1)} m ${['completed','awaiting_task'].includes(mission.status)?'offset · within arrival tolerance':'remaining'}${mission.reason?' · '+mission.reason:''}\n${mission.id}`;
     status.style.whiteSpace='pre-wrap';
     for(const [button,action] of controlButtons)button.disabled=busy||!mission||(['completed','cancelled','failed'].includes(mission.status))||(action==='resume'&&!['paused','blocked'].includes(mission.status))||(action==='pause'&&!['queued','running','awaiting_task'].includes(mission.status))||(action==='complete_task'&&mission.status!=='awaiting_task');
   }

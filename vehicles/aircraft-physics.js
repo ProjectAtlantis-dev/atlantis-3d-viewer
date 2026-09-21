@@ -417,9 +417,11 @@ export function updateAircraftVisuals(state, dt) {
     }
     state.rotorSpinAngle=angle;
     const headingOffset=THREE.MathUtils.degToRad(Number(state.definition.headingOffsetDeg)||0);
-    const q=VISUAL_QUATERNION.setFromAxisAngle(LOCAL_UP,snapshot.headingRad+headingOffset);
-    VISUAL_AXIS.set(Math.cos(snapshot.headingRad),Math.sin(snapshot.headingRad),0);
+    const q=VISUAL_QUATERNION.setFromAxisAngle(LOCAL_UP,state.headingRad+headingOffset);
+    VISUAL_AXIS.set(Math.cos(state.headingRad),Math.sin(state.headingRad),0);
     q.premultiply(VISUAL_ROTATION.setFromAxisAngle(VISUAL_AXIS,snapshot.pitchRad));
+    VISUAL_AXIS.set(-Math.sin(state.headingRad),Math.cos(state.headingRad),0);
+    q.premultiply(VISUAL_ROTATION.setFromAxisAngle(VISUAL_AXIS,snapshot.rollRad));
     state.group.quaternion.copy(q);
     return;
   }

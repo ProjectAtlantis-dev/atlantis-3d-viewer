@@ -319,17 +319,17 @@ export function createMobileVehicleRuntime({
   }
 
   function applyAuthoritativeState(snapshot){
-    if(vehicleType!=='aircraft'||snapshot.authority!=='server-vtol-v1')throw Error('Unsupported mobile authority');
+    if(!(vehicleType==='aircraft'&&['server-vtol-v1','server-fixed-wing-v1'].includes(snapshot.authority))&&!(vehicleType==='boat'&&snapshot.authority==='server-boat-v1'))throw Error('Unsupported mobile authority');
     if(state.authoritativeFlight&&snapshot.revision<state.authoritativeFlight.revision)return;
     state.authoritativeFlight=snapshot;state.authoritativeReceivedAt=performance.now();
     state.controlActive=false;state.initialGroundSnapPending=false;
-    state.headingRad=coordinates ? coordinates.toGridHeading(snapshot.headingRad, snapshot.lon) : snapshot.headingRad;state.forwardSpeedMs=snapshot.speedMps;
+    state.headingRad=coordinates ? coordinates.toGridHeading(snapshot.headingRad, snapshot.lon) : snapshot.headingRad;state.forwardSpeedMs=snapshot.speedMps;state.speed=snapshot.speedMps;
     syncTerrainFrame();
     const local=coordinates ? coordinates.toLocal(snapshot.lat,snapshot.lon) : vehicleLatLonToLocal(snapshot.lat,snapshot.lon,anchorLat,anchorLon);
     group.position.set(local.x,local.y,snapshot.position.z);
     marker.position.set(local.x,local.y,snapshot.position.z+5);
     group.userData.entityId=snapshot.id;group.userData.vehicleId=snapshot.id;marker.userData.vehicleId=snapshot.id;
-    if(state.loaded)updateAircraftVisuals(state,0);
+    if(state.loaded){if(vehicleType==='aircraft')updateAircraftVisuals(state,0);else updateBoatVisuals(0);}
     requestRender();
   }
   const runtime = {

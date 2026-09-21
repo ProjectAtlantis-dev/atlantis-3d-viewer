@@ -1,3 +1,5 @@
+import {createInfrastructurePresentation} from './infrastructure-presentation.ts';
+import {infrastructureCoordinates} from './infrastructure-coordinates.js';
 import {createObjectFunctions} from './vehicles/object-functions.js';
 import {createDemoStatusPanel} from './vehicles/demo-status-panel.js';
 import {createVehicleIdentityLabels} from './vehicles/identity-labels.js';
@@ -194,7 +196,8 @@ if (window.location.search) {
 // Flask is the viewer's only backend. It owns terrain/asset reconciliation
 // and reads the shared catalog without exposing the asset service to clients.
 const ASSETS_ENDPOINT = '/api/assets';
-const ASSETS_FETCH_TIMEOUT_MS = 1500;
+// Authenticated startup reads bank ownership and the authoritative simulation.
+const ASSETS_FETCH_TIMEOUT_MS = 10000;
 
 // Use summer daytime in Nuuk so textured ground is clearly visible.
 const referenceDate = new Date('2025-07-01T12:00:00Z');
@@ -1383,6 +1386,8 @@ const vehicleSystem = createTerrainVehicleSystemFromAssets({
   },
 });
 const defenseRuntime = createLayeredDefenseRuntime({
+  renderInfrastructure:false, // Terrain owns the single georeferenced infrastructure presentation.
+  onOpenControls:()=>objectFunctions.select('defense-demo'),
   config: startupAssetsResponse.defense_definition,
   terrainRoot,
   camera,
@@ -1399,7 +1404,24 @@ const playerPresence = createPlayerPresence({terrainRoot,access:simulationAccess
 if (simulationAccess?.controlVehicleId) vehicleSystem.setServerControls(createServerControlClient({
   access: simulationAccess, onError: error => bootLog('vehicle.authority.error', {message:error.message}, 'warn'),
 }));
+let infrastructureSnapshot=startupAssetsResponse.simulation_snapshot;
+let selectedFunctionObjectId=null;
+let infrastructureOwnership=new Map((startupAssetsResponse.owned_infrastructure??[]).map(asset=>[asset.id,asset]));
+const infrastructurePresentation=createInfrastructurePresentation(terrainRoot,p=>infrastructureCoordinates(p,infrastructureSnapshot?.origin,vehicleCoordinates));
+function applyInfrastructureSnapshot(snapshot){infrastructureSnapshot=snapshot;infrastructurePresentation.sync(snapshot.infrastructure??[]);}
+if(infrastructureSnapshot)applyInfrastructureSnapshot(infrastructureSnapshot);
 const objectFunctions=createObjectFunctions({access:simulationAccess,onPickMode:active=>{renderer.domElement.style.cursor=active?'crosshair':'';if(active&&!controls.mapMode)toggleMapMode();}});
+const placementButton=document.createElement('button');
+placementButton.textContent='Assets · place vehicles & infrastructure';placementButton.dataset.scenePlacement='true';
+placementButton.style.cssText='position:fixed;left:12px;bottom:18px;z-index:1400;padding:8px 12px;background:#10202ef5;color:white;border:1px solid #718598;border-radius:6px;cursor:pointer';
+placementButton.onclick=()=>objectFunctions.select('scene-placement');
+if(simulationAccess?.token){
+ const dock=document.createElement('div');dock.dataset.bottomLeftControls='true';
+ dock.style.cssText='position:fixed;left:12px;bottom:12px;z-index:1400;display:flex;flex-direction:column;align-items:flex-start;gap:8px;pointer-events:none';
+ placementButton.style.position='static';placementButton.style.pointerEvents='auto';
+ gameClockEl.style.position='static';gameClockEl.dataset.gameClock='true';
+ dock.append(placementButton,gameClockEl);document.body.append(dock);
+}
 function objectTargetCoordinates(id){
   const vehicle=vehicleSystem.snapshotRegistry().find(v=>v.id===id);
   if(vehicle)return {...vehicleCoordinates.toGeographic(vehicle.position.x,vehicle.position.y),assetId:id};
@@ -1410,7 +1432,7 @@ function objectTargetCoordinates(id){
 }
 function selectObjectFunctions(id){
   if(objectFunctions.isPickingTarget){objectFunctions.consumeMapTarget(objectTargetCoordinates(id));requestRender();return;}
-  vehicleSystem.selectVehicle(id);objectFunctions.select(id);requestRender();
+  selectedFunctionObjectId=id;vehicleSystem.selectVehicle(id);objectFunctions.select(id);requestRender();
 }
 function pickFunctionObject(event){
   const rect=renderer.domElement.getBoundingClientRect();
@@ -1425,16 +1447,16 @@ function pickFunctionObject(event){
   }
   return null;
 }
-const vehicleIdentityLabels=createVehicleIdentityLabels({getVehicles:vehicleSystem.snapshotRegistry,terrainRoot,selectVehicle:selectObjectFunctions});
+const vehicleIdentityLabels=createVehicleIdentityLabels({getVehicles:()=>[...vehicleSystem.snapshotRegistry(),...infrastructurePresentation.snapshotRegistry(infrastructureOwnership,selectedFunctionObjectId)],terrainRoot,selectVehicle:selectObjectFunctions});
 // Only the authenticated owner's portfolio receives bankAssetId in terrain-assets.
 const fleetAuthorized=Boolean(simulationAccess?.terrainCatalog);
 const fleetOwnedIds=new Set(fleetAuthorized?startupAssetsResponse.vehicle_instances.filter(v=>v.bankAssetId).map(v=>v.bankAssetId):[]);
-const demoStatusPanel=createDemoStatusPanel({getVehicles:vehicleSystem.snapshotRegistry,selectVehicle:selectObjectFunctions,ownedIds:fleetOwnedIds,authorized:fleetAuthorized});
+const demoStatusPanel=createDemoStatusPanel({getVehicles:vehicleSystem.snapshotRegistry,selectVehicle:selectObjectFunctions,ownedIds:fleetOwnedIds,ownedInfrastructure:startupAssetsResponse.owned_infrastructure??[],authorized:fleetAuthorized,openAssets:()=>objectFunctions.select('scene-placement'),refreshInventory:async()=>{const response=await fetch(`/api/simulation/${encodeURIComponent(simulationAccess.gameId)}/terrain-assets`,{headers:{Authorization:`Bearer ${simulationAccess.token}`},cache:'no-store'});const result=await response.json();if(!response.ok||result.error)throw Error(result.message??result.error??'Inventory request failed');infrastructureOwnership=new Map((result.owned_infrastructure??[]).map(asset=>[asset.id,asset]));return result;}});
 if(startupAssetsResponse.simulation_snapshot)demoStatusPanel.applySnapshot(startupAssetsResponse.simulation_snapshot);
 const defenseAuthorityClient = defenseRuntime.config.authority.mode === 'remote'
   ? createHeadlessDefenseClient({
     runtime: {
-      applyAuthoritativeSnapshot(snapshot) { vehicleSystem.applyAuthoritativeSnapshot(snapshot); playerPresence.applyAuthoritativeSnapshot(snapshot); defenseRuntime.applyAuthoritativeSnapshot(snapshot); demoStatusPanel.applySnapshot(snapshot); objectFunctions.applySnapshot(snapshot); },
+      applyAuthoritativeSnapshot(snapshot) { applyInfrastructureSnapshot(snapshot); vehicleSystem.applyAuthoritativeSnapshot(snapshot); playerPresence.applyAuthoritativeSnapshot(snapshot); defenseRuntime.applyAuthoritativeSnapshot(snapshot); demoStatusPanel.applySnapshot(snapshot); objectFunctions.applySnapshot(snapshot); },
       setAuthorityError: defenseRuntime.setAuthorityError,
     },
     access: simulationAccess,
@@ -2568,6 +2590,7 @@ function aglSpeedFactor() {
 }
 
 function updateMovement(dt) {
+  infrastructurePresentation.reproject();
   // Terrain refinement and movement speed share one measured AGL. Update it
   // before the vehicle branch too; returning early there previously froze
   // the camera clearance used by D15/D16 demand.
@@ -3505,6 +3528,7 @@ window.addEventListener('resize', () => {
 applyCameraOrientation();
 camera.updateProjectionMatrix();
 camera.updateMatrixWorld(true);
+if(new URLSearchParams(window.location.hash.slice(1)).get('simulation_view')==='map'&&!controls.mapMode)toggleMapMode();
 updateMapCamera();
 updateHud();
 

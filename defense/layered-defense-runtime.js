@@ -1,4 +1,6 @@
+import {applyEquipmentState,installEquipmentLights} from '../equipment-presentation.js';
 import * as THREE from 'three';
+import {defenseStatusText} from './status-text.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { normalizeLayeredDefenseConfig } from './layered-defense-config.js';
 import { LayeredDefenseSimulation } from './layered-defense-simulation.js';
@@ -61,28 +63,22 @@ function createFallbackTarget(kind) {
 
 function createHud(title) {
   if (typeof document === 'undefined') return null;
-  const root = document.createElement('div');
-  root.dataset.terrainDefenseHud = 'true';
-  root.style.cssText = [
-    'position:fixed', 'right:14px', 'top:58px', 'z-index:30',
-    'min-width:250px', 'padding:10px 12px', 'border:1px solid rgba(116,210,255,.5)',
-    'border-radius:7px', 'background:rgba(4,12,20,.78)', 'color:#d8f3ff',
-    'font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace',
-    'pointer-events:auto', 'box-shadow:0 4px 18px rgba(0,0,0,.3)',
-  ].join(';');
-  const status = document.createElement('pre');
-  status.style.cssText = 'margin:0;white-space:pre;font:inherit;user-select:none';
-  status.textContent = title;
-  const controls = document.createElement('div');
-  controls.style.cssText = 'display:flex;flex-wrap:wrap;gap:5px;margin-top:8px;max-width:330px';
-  root.append(status, controls);
-  document.body.appendChild(root);
-  const drag = createDraggablePanel({
-    panel: root,
-    handle: status,
-    storageKey: 'atlantis-panel:layered-defense',
-  });
-  return { root, status, controls, drag };
+  const root=document.createElement('section');root.dataset.terrainDefenseHud='true';
+  root.style.cssText='position:fixed;right:14px;bottom:18px;z-index:1100;width:min(350px,calc(100vw - 28px));padding:9px 12px;box-sizing:border-box;border:1px solid #718598;border-radius:7px;background:#10202ef5;color:#d8f3ff;font:12px/1.45 monospace;pointer-events:auto';
+  const header=document.createElement('div');header.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:8px';
+  const heading=document.createElement('strong');heading.textContent=title;
+  const toggle=document.createElement('button');toggle.dataset.defenseToggle='true';toggle.setAttribute('aria-controls','layered-defense-details');header.append(heading,toggle);
+  const alertSummary=document.createElement('div');alertSummary.dataset.defenseAlerts='true';alertSummary.textContent='Connecting';alertSummary.style.cssText='font-size:11px;color:#b9cbd9;margin-top:3px';
+  const body=document.createElement('div');body.id='layered-defense-details';body.style.cssText='max-height:40vh;overflow:auto;overscroll-behavior:contain;margin-top:8px';
+  const status=document.createElement('pre');status.style.cssText='margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit';status.textContent=title;
+  const controls=document.createElement('div');controls.style.cssText='display:flex;flex-wrap:wrap;gap:5px;margin-top:8px';
+  body.append(status,controls);root.append(header,alertSummary,body);document.body.append(root);
+  const drag=createDraggablePanel({panel:root,handle:header,storageKey:'atlantis-panel:layered-defense'});
+  let expanded=false;
+  function render(){body.hidden=!expanded;toggle.textContent=expanded?'Collapse':'Expand';toggle.setAttribute('aria-expanded',String(expanded));}
+  toggle.onclick=()=>{expanded=!expanded;render();};
+  header.onclick=event=>{if(event.target.closest('button')||drag.consumeClick())return;expanded=!expanded;render();};
+  render();return {root,status,controls,drag,alertSummary};
 }
 
 export function createLayeredDefenseRuntime({
@@ -97,6 +93,8 @@ export function createLayeredDefenseRuntime({
   loader = new GLTFLoader(),
   anchorLat = null,
   anchorLon = null,
+  onOpenControls = null,
+  renderInfrastructure = true,
 } = {}) {
   if (terrainRoot == null) throw new TypeError('terrainRoot is required');
   const config = normalizeLayeredDefenseConfig(rawConfig);
@@ -112,7 +110,7 @@ export function createLayeredDefenseRuntime({
   const effectGroup = new THREE.Group();
   effectGroup.name = 'layered-defense-effects';
   group.add(siteGroup, targetGroup, interceptorGroup, effectGroup);
-  const infrastructurePresentation=createInfrastructurePresentation(group,p=>authorityScenePosition(p));
+  const infrastructurePresentation=renderInfrastructure?createInfrastructurePresentation(group,p=>authorityScenePosition(p)):null;
 
   const targetVisuals = new Map();
   const engagementVisuals = new Map();
@@ -182,10 +180,12 @@ export function createLayeredDefenseRuntime({
     pad.position.z = -1.5;
     const radar = createRadarDish();
     radar.position.set(0, -35, 0);
-    if (!preview) radarDishes.push(radar.getObjectByName('radar-azimuth'));
+    if(site.bankAssets?.radar){radar.userData.instanceId=site.bankAssets.radar.id;installEquipmentLights(radar.children[0]);}
+    if (!preview) radarDishes.push({dish:radar.getObjectByName('radar-azimuth'),siteId:site.id,bankOwned:Boolean(site.bankAssets?.radar)});
     siteRoot.add(pad, radar);
     for (const layer of site.layers) {
       const launcher = createLauncher(layer);
+      if(site.bankAssets?.['launcher-'+layer.id]){launcher.userData.instanceId=site.bankAssets['launcher-'+layer.id].id;installEquipmentLights(launcher.children[0]);}
       launcher.position.fromArray(layer.launcherOffset);
       siteRoot.add(launcher);
     }
@@ -217,6 +217,7 @@ export function createLayeredDefenseRuntime({
       if (siteRoot == null) {
         const visualSite = {
           id: site.id,
+          bankAssets:site.bankAssets,
           position: (() => {
             const position = authorityScenePosition(site.position ?? { x: 0, y: 0, z: 0 });
             return [position.x, position.y, position.z];
@@ -652,27 +653,13 @@ export function createLayeredDefenseRuntime({
 
   function updateHud(snapshot) {
     if (hud == null) return;
-    const active = snapshot.targets.filter(target => target.status === 'active').length;
-    const tracked = snapshot.targets.filter(target => target.status === 'active' && target.trackQuality >= 1).length;
-    const engagements = snapshot.engagements.length;
-    const inventory = snapshot.layers
-      .filter(layer => Number.isFinite(layer.inventory))
-      .map(layer => `${layer.id}:${layer.inventory}`)
-      .join('  ');
-    const buildLine = config.build.enabled
-      ? `credits ${buildCredits}   building ${constructionSites.length}${placementLayerId ? `   placing ${placementLayerId}` : ''}`
-      : null;
-    const authorityLine = remoteAuthority
-      ? `authority ${authorityError == null ? `server tick ${snapshot.tick ?? '?'}` : `offline: ${authorityError}`}`
-      : 'authority viewer-local';
-    hud.status.textContent = [
-      config.hud.title,
-      authorityLine,
-      `targets ${active}   tracked ${tracked}   engaged ${engagements}`,
-      `intercepts ${snapshot.stats.intercepted}   leaks ${snapshot.stats.leaked}`,
-      inventory,
-      buildLine,
-    ].filter(Boolean).join('\n');
+    const alerts=snapshot.targets.filter(t=>t.status==='active'&&t.trackQuality>0&&!snapshot.engagements.some(e=>e.targetId===t.id&&e.status==='active')).length;
+    const engagements=snapshot.engagements.filter(e=>e.status==='active').length;
+    hud.alertSummary.textContent=authorityError?'Offline: '+authorityError:`${alerts} radar alerts · ${engagements} engagements`;
+    hud.status.textContent = defenseStatusText(snapshot, {
+      remoteAuthority, authorityError, title: config.hud.title,
+      construction: !remoteAuthority && config.build.enabled ? {credits:buildCredits,count:constructionSites.length} : null,
+    });
   }
 
   function frameUpdate({ dt }) {
@@ -685,7 +672,11 @@ export function createLayeredDefenseRuntime({
     syncTargetVisuals(snapshot, dt);
     syncEngagementVisuals(snapshot);
     updateEffects(dt);
-    for (const dish of radarDishes) dish.rotation.y += dt * 0.7;
+    for (const {dish,siteId,bankOwned} of radarDishes) {
+      if(bankOwned)continue;
+      if (!remoteAuthority) dish.rotation.y += dt * 0.7;
+      else if (!authorityError && snapshot.defenseSensors?.some(sensor=>sensor.siteId===siteId&&sensor.operational)) dish.rotation.y = snapshot.timeSeconds * 0.7;
+    }
     updateHud(snapshot);
   }
 
@@ -696,6 +687,7 @@ export function createLayeredDefenseRuntime({
     if (!remoteAuthority) buildSites();
     if (config.hud.enabled) hud = createHud(config.hud.title);
     setupBuildControls();
+    if(remoteAuthority&&hud&&onOpenControls){const button=document.createElement('button');button.textContent='Send test incoming';button.dataset.defenseIncoming='true';button.onclick=onOpenControls;hud.controls.append(button);}
     renderer?.domElement?.addEventListener('pointermove', onPlacementMove);
     renderer?.domElement?.addEventListener('click', onPlacementClick, true);
     globalThis.window?.addEventListener?.('keydown', onPlacementKey);
@@ -714,7 +706,7 @@ export function createLayeredDefenseRuntime({
   function dispose() {
     if (disposed) return;
     disposed = true;
-    infrastructurePresentation.dispose();
+    infrastructurePresentation?.dispose();
     cancelPlacement();
     renderer?.domElement?.removeEventListener('pointermove', onPlacementMove);
     renderer?.domElement?.removeEventListener('click', onPlacementClick, true);
@@ -749,7 +741,7 @@ export function createLayeredDefenseRuntime({
         velocity: { ...engagement.velocity },
         color: engagement.color ?? layerColors.get(engagement.layerId),
       })),
-      layers: (source.sites ?? []).flatMap(site => (site.layers ?? []).map(layer => ({ ...layer, siteId: site.id }))),
+      layers: (source.sites ?? []).flatMap(site => (site.layers ?? []).map(layer => ({ ...layer, siteId: site.id, readiness: site.readiness }))),
     };
     for (const target of snapshot.targets) {
       const previous = authoritativeTargetStatuses.get(target.id);
@@ -761,8 +753,10 @@ export function createLayeredDefenseRuntime({
       authoritativeTargetStatuses.set(target.id, target.status);
     }
     authoritativeSnapshot = snapshot;
-    infrastructurePresentation.sync(snapshot.infrastructure??[]);
+    infrastructurePresentation?.sync(snapshot.infrastructure??[]);
     syncAuthoritativeSites(snapshot.sites);
+    const equipment=new Map((snapshot.infrastructure??[]).filter(e=>e.presentation==='defense-site').map(e=>[e.id,e]));
+    for(const root of authoritativeSiteRoots.values())root.traverse(object=>{const entity=equipment.get(object.userData.instanceId);if(entity)applyEquipmentState(object.children[0],entity.equipmentState);});
     authoritativeReceivedAt = globalThis.performance?.now?.() ?? Date.now();
     authorityError = null;
     requestRender();

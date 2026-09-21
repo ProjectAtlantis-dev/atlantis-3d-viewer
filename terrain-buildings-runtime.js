@@ -1,3 +1,4 @@
+import {createBuildingGrounding} from './terrain-building-grounding.js';
 import * as THREE from 'three';
 
 import { createTerrainVectorLayerRuntime } from './terrain-vector-layer-runtime.js';
@@ -241,6 +242,8 @@ export function createTerrainBuildingsRuntime({
   scheduleApply = createStableApplyScheduler({ readPose: readCameraPose }),
 }) {
   const inventory=createAuthoredBuildingInventory({onError:error=>bootLog('buildings.authored.error',{message:error.message},'warn')});
+  const groundBuildings=createBuildingGrounding();
+  const updateGrounding=()=>{if(groundBuildings(layer.getMesh(),terrainRoot)){onMutated();requestRender();}};
   let presentation={detailed:0,surveyed:0,unresolved:[],modelCounts:{}};
   function buildObject(items){
     const root=inventory.buildSettlement(items,exaggeration);
@@ -257,12 +260,12 @@ export function createTerrainBuildingsRuntime({
     scheduleApply,
     buildKeyForItem: item => `${item.id}:${classifyBuilding(item).modelId}:${item.groundZ}:${JSON.stringify(Array.from(item.ringXYZ??item.ring??[]))}`,
     buildObject,disposeObject:inventory.disposeSettlement,
-    bootLog, onMutated, requestRender,
+    bootLog, onMutated:()=>{updateGrounding();onMutated();}, requestRender,
     ...(fetchImpl == null ? {} : { fetchImpl }),
   });
   return {
-    async start(){await inventory.preload();return layer.start();},
-    stop: layer.stop,
+    async start(){terrainRoot.addEventListener('terrain-surface-changed',updateGrounding);await inventory.preload();return layer.start();},
+    stop(){terrainRoot.removeEventListener('terrain-surface-changed',updateGrounding);layer.stop();},
     reconcile: layer.reconcile,
     refresh: layer.refresh,
     setVisible: layer.setVisible,

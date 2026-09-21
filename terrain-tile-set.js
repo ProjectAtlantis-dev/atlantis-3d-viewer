@@ -1,3 +1,4 @@
+import {createResidentSurfaceAlignment} from './terrain-resident-surface-alignment.js';
 import * as THREE from 'three';
 import { hasCompleteTerrainTileCoverage } from './tile-coverage.js';
 import { inspectTerrainDrawableCoverage } from './terrain-drawable-coverage.js';
@@ -922,6 +923,7 @@ export function createTerrainTileSet({
   let nextResidentMeshIdentity = 1;
   const residentMeshIdentities = new WeakMap();
   const repairResidentSeams = createResidentTerrainSeamRepair();
+  const alignResidentSurfaces = createResidentSurfaceAlignment();
   const releaseTileDemand = tileId => textureStreamer.releaseTileDemand?.(tileId);
 
   function notifyTopologyMutated() {
@@ -947,7 +949,9 @@ export function createTerrainTileSet({
     }
     // Include retained temporary tiles after clipping, also on height refreshes
     // where residency itself has not changed.
+    alignResidentSurfaces(residentById.values());
     repairResidentSeams(residentById.values());
+    terrainRoot.dispatchEvent({type: 'terrain-surface-changed'});
     onMutated();
     // Ancestor/descendant residency is intentional fallback only when the
     // ancestor has been physically carved. Report pairs whose geometry could

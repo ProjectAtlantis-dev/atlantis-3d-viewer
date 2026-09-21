@@ -1,3 +1,4 @@
+import {createEquipmentWorkshop} from './equipment-workshop.js';
 import * as THREE from 'three';
 import {updateFinnishTracked} from './vehicles/finnish-tracked.ts';
 import {bakeTrackedReviewClip} from './vehicles/tracked-export.ts';
@@ -137,7 +138,7 @@ async function load(id){
   const pad=model.userData.landingSurface;
   document.querySelector('#padControls').hidden=!pad;
   if(pad)document.querySelector('#stats').textContent+=` · Landing surface ${pad.width} × ${pad.length} m · V-22 envelope 25.8 × 17.5 m · ${pad.clearanceMeters} m game clearance at any heading`;
-  select.value=id;history.replaceState(null,'',`?model=${encodeURIComponent(id)}`);window.__ready=true;
+  select.value=id;const url=new URL(location.href);url.searchParams.set('model',id);history.replaceState(null,'',url);window.__ready=true;
 }
 const showError=e=>{document.querySelector('#stats').textContent=e.message;console.error(e);};
 select.onchange=()=>load(select.value).catch(showError);
@@ -206,10 +207,20 @@ window.exportReviewGlb=async()=>{
   a.href=url;a.download=`${select.value}.glb`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);return data.byteLength;
 };
 document.querySelector('#export').onclick=()=>window.exportReviewGlb();
-const requested=new URLSearchParams(location.search).get('model');load(INFRASTRUCTURE_IDS.includes(requested)?requested:INFRASTRUCTURE_IDS[0]).catch(showError);
+const workshop=createEquipmentWorkshop({getModel:()=>model,loadModel:load,onError:showError});
+if(workshop.active){
+ await workshop.connect();
+ for(const selector of ['#asset','#previous','#next','#animate','#yawControls','#elevationControls','#marineControls','#rampControls','#cityFanControls','#cityLights','#airlockControls','#padControls']){const element=document.querySelector(selector);if(element)element.hidden=true;}
+ trackedControls.hidden=true;freightControls.hidden=true;
+ document.querySelector('#motionNote').textContent='Connected bank-owned instance. Use the function panel; displayed poses come from the server. Camera/cutaway controls are local inspection tools.';
+}else{
+ const requested=new URLSearchParams(location.search).get('model');load(INFRASTRUCTURE_IDS.includes(requested)?requested:INFRASTRUCTURE_IDS[0]).catch(showError);
+}
+
 window.__infraReview={getModel:()=>model,getCamera:()=>camera,getRenderer:()=>renderer};
 const clock=new THREE.Clock();renderer.setAnimationLoop(()=>{
  const dt=Math.min(clock.getDelta(),.1),demo=document.querySelector('#animate').checked;
+ if(workshop.active){workshop.apply();controls.update();renderer.render(scene,camera);return;}
  if(model)updateCityFans(model,dt,document.querySelector('#cityFans').checked);
  if(model?.userData.trackedRig)updateFinnishTracked(model,dt,demo?Number(trackedInputs.speed.value):0,Number(trackedInputs.steering.value),Number(trackedInputs.lift.value),Number(trackedInputs.angle.value),Number(trackedInputs.payout.value));
  for(const chamber of airlocks){const s=owningFacility(chamber)?.userData.serviceDoor;updateAirlock(chamber,dt,demo&&!(s&&(s.pose>0||s.target>0)));}

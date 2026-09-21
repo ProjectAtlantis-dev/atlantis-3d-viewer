@@ -108,6 +108,7 @@ export function createTerrainVehicleSystem({ runtimes = [], runtime = null, now 
 
   function applyAuthoritativeSnapshot(snapshot) {
     for (const state of snapshot.controlledVehicles ?? []) {
+      if(state.presentation==='infrastructure')continue; // Rendered once by the infrastructure presentation.
       const entry = registry.get(state.id) ?? registry.get(state.terrainAssetId);
       if (!entry) throw new Error(`server vehicle has no terrain instance: ${state.terrainAssetId}`);
       if (typeof entry.applyAuthoritativeState !== 'function') throw new Error(`vehicle ${entry.id} has no authoritative presentation adapter`);

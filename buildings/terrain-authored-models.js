@@ -131,6 +131,7 @@ export function createAuthoredBuildingInventory({onError=console.error}={}) {
         mesh.name=`${modelId}/${part.name}`;mesh.receiveShadow=true;
         mesh.userData={representation:'authored-type-model',modelId,
           buildingIds:instances.map(({building})=>building.id),
+          groundAnchors:instances.map(({building,placement})=>({id:building.id,x:placement.x,y:placement.y,z:building.groundZ*exaggeration})),
           provenance:instances.map(({classification})=>classification.provenance)};
         const materials=Array.isArray(part.material)?part.material:[part.material];
         const tintWall=/wall|clad|facade|siding/i.test(`${part.name} ${materials.map(m=>m.name).join(' ')}`);

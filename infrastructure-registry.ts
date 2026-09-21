@@ -1,3 +1,4 @@
+import {installEquipmentLights} from './equipment-presentation.js';
 import {INFRASTRUCTURE_IDS,createInfrastructureModel} from './buildings/infrastructure.ts';
 import {DEFENSE_EQUIPMENT_IDS,createDefenseEquipment} from './defense/defense-equipment.ts';
 import {COMMUNICATIONS_IDS,createCommunicationsModel} from './communications/models.ts';
@@ -14,6 +15,7 @@ export function createRegisteredInfrastructure(id:string,options={}){
   COMMUNICATIONS_IDS.includes(id)?createCommunicationsModel(id):SUPPORT_IDS.includes(id)?createSupportModel(id):FUTURE_CITY_IDS.includes(id)?createFutureCity(id):null;
  if(!root)throw new Error(`Unknown infrastructure model: ${id}`);
  root.userData.modelId=id;
+ installEquipmentLights(root);
  root.userData.review={motion:motionReview(id),transportPose:'unverified',lod:'not-authored',collision:'visual-review-only'};
  return root;
 }

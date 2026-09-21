@@ -42,6 +42,11 @@ export function normalizeTerrainStartupAssets(payload) {
     }
     return { ...value };
   });
+  const infrastructure = payload.owned_infrastructure;
+  if (infrastructure !== undefined && (!Array.isArray(infrastructure) || infrastructure.some(asset =>
+    !asset || typeof asset.id !== 'string' || !asset.id || typeof asset.modelId !== 'string' || !asset.modelId))) {
+    throw new TypeError('asset catalog owned_infrastructure must contain registered structure identities');
+  }
   const extensions = {};
   for (const key of ['vehicle_definitions', 'building_definition', 'defense_definition']) {
     if (!(key in payload)) continue;
@@ -56,6 +61,7 @@ export function normalizeTerrainStartupAssets(payload) {
     schemaVersion: payload.schemaVersion,
     vehicle_definition: { ...definition },
     vehicle_instances: vehicleInstances,
+    ...(infrastructure === undefined ? {} : {owned_infrastructure: infrastructure.map(asset => ({...asset}))}),
     ...(payload.simulation_snapshot ? {simulation_snapshot:payload.simulation_snapshot} : {}),
     ...extensions,
   };
@@ -76,7 +82,7 @@ export async function loadTerrainStartupAssets({
       ? new AbortControllerImpl()
       : null;
     const timeoutHandle = controller != null
-      ? setTimeoutImpl(() => controller.abort(), timeoutMs)
+      ? setTimeoutImpl(() => controller.abort(new Error(`Asset startup request timed out after ${timeoutMs} ms`)), timeoutMs)
       : null;
     const response = await fetchImpl(endpoint, {
       cache: 'no-store',
